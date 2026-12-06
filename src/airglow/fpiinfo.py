@@ -74,20 +74,24 @@ _dates['minime09']['kwj'] = { 'start': datetime.datetime(2018, 1, 1),
 
 #DASI FPIs
 _dates['minime10'] ={}
-_dates['minime10']['uao'] = { 'start' : datetime.datetime(2021,4,28),
-			      'stop'  : datetime.datetime(2021,6,30), }
+# minime10 uao start/stop extended 2026-12: npz results exist from 2021-04-07 and raw
+# night folders run to 2021-07-07.
+_dates['minime10']['uao'] = { 'start' : datetime.datetime(2021,4,7),
+			      'stop'  : datetime.datetime(2021,7,7), }
 _dates['minime10']['cvo'] = { 'start' : datetime.datetime(2021,11,22),
 			      'stop'  : None, }
 
 _dates['minime11'] ={}
+# minime11 uao stop extended 2026-12: raw night folders run to 2021-07-08.
 _dates['minime11']['uao'] = { 'start' : datetime.datetime(2020,10,20),
-			      'stop'  : datetime.datetime(2021,6,30) }
+			      'stop'  : datetime.datetime(2021,7,8) }
 _dates['minime11']['low'] = { 'start' : datetime.datetime(2021,8,12),
 			      'stop'  : None, }
 
 _dates['minime12'] ={}
+# minime12 uao stop extended 2026-12: raw night folders run to 2021-07-07.
 _dates['minime12']['uao'] = { 'start' : datetime.datetime(2021,4,5),
-			      'stop'  : datetime.datetime(2021,6,30), }
+			      'stop'  : datetime.datetime(2021,7,7), }
 _dates['minime12']['blo'] = { 'start' : datetime.datetime(2021,8,16),
 			      'stop'  : None, }
 
