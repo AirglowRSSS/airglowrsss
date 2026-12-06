@@ -1,0 +1,34 @@
+# Instrument presets for fpi_uptime. A preset is just a named list of instruments;
+# nothing in the code is specific to any network.
+#
+# A preset has `instruments:` and/or `sites:`. `sites: [uao]` includes every
+# instrument fpiinfo places at uao (restricted to its time there).
+#
+# Per-instrument keys (all optional except name):
+#   exclude_sites: [..]   ignore fpiinfo deployments at these sites
+#   include_sites: [..]   only count deployments at these sites
+#   start / end: YYYY-MM-DD   clip the fpiinfo deployment window
+#   note: free text
+presets:
+  mango-fpi:
+    instruments:
+      - {name: minime05}
+      - name: minime10
+        exclude_sites: [uao]
+        note: "2021-04-28..06-30 at uao was pre-deployment testing; MANGO from cvo 2021-11-22"
+      - name: minime11
+        exclude_sites: [uao]
+        note: "2020-10-20..2021-06-30 at uao was pre-deployment testing; MANGO from low 2021-08-12"
+      - name: minime12
+        exclude_sites: [uao]
+        note: "2021-04-05..06-30 at uao was pre-deployment testing; MANGO from blo 2021-08-16"
+      - name: minime13
+        exclude_sites: [uao]
+        note: "uao window (2026-04-01..) is a test period, not MANGO uptime; fpiinfo has no ALO entry yet"
+
+# Image tag -> emission line (defaults: X and XR -> red, XG -> green).
+# X predates filter wheels and is the red line.
+tag_lines: {}
+
+# Optional threshold overrides (names as in config.DEFAULT_THRESHOLDS)
+thresholds: {}

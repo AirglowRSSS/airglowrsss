@@ -25,6 +25,16 @@ dagster = [
     "dagster-mysql",
     "sqlalchemy>=2.0,<2.1",
 ]
+uptime = [
+    # boto3 left unpinned so it coexists with the dagster extra's pin
+    "boto3",
+    "pandas",
+    "pyarrow",
+    "Pillow",
+    "plotly",
+    "pyyaml",
+    "python-dotenv",
+]
 dev = [
     "dagster-webserver",
     "pytest",
@@ -50,3 +60,6 @@ exclude = ["dagster_airglow_tests"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 
+
+[tool.setuptools.package-data]
+"airglow.fpi_uptime" = ["presets.yaml"]
