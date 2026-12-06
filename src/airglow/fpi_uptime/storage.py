@@ -33,6 +33,10 @@ class Lister(Protocol):
     def list_prefixes(self, prefix: str) -> list[str]: ...
 
 
+class Reader(Lister, Protocol):
+    def get_bytes(self, key: str) -> bytes: ...
+
+
 class ReadOnlyStore:
     """Paginated listing (memoised per prefix for the life of the object)."""
 
@@ -43,6 +47,7 @@ class ReadOnlyStore:
         self._obj_cache: dict[str, list[ObjectInfo]] = {}
         self._pfx_cache: dict[str, list[str]] = {}
         self.n_list_calls = 0
+        self.n_gets = 0
 
     @property
     def client(self):
@@ -94,11 +99,24 @@ class ReadOnlyStore:
         return self._pfx_cache[prefix]
 
 
-class MemoryStore:
-    """In-memory Lister for tests and offline use."""
+    def get_bytes(self, key: str) -> bytes:
+        """Read one object (GET only)."""
+        resp = self.client.get_object(Bucket=self.bucket, Key=key)
+        self.n_gets += 1
+        return resp["Body"].read()
 
-    def __init__(self, objects: Iterable[ObjectInfo]):
+
+class MemoryStore:
+    """In-memory Lister/Reader for tests and offline use."""
+
+    def __init__(self, objects: Iterable[ObjectInfo], data: dict[str, bytes] | None = None):
         self.objects = sorted(objects, key=lambda o: o.key)
+        self.data = data or {}
+        self.n_gets = 0
+
+    def get_bytes(self, key: str) -> bytes:
+        self.n_gets += 1
+        return self.data[key]
 
     def list_objects(self, prefix: str) -> list[ObjectInfo]:
         return [o for o in self.objects if o.key.startswith(prefix)]

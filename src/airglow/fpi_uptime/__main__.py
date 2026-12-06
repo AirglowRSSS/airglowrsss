@@ -98,6 +98,36 @@ def cmd_inventory(a) -> int:
     return 0
 
 
+def cmd_run(a) -> int:
+    from .config import load_config
+    from .inventory import build_inventory, raw_missing
+    from .npz_metrics import add_npz_metrics
+    from .storage import ReadOnlyStore
+
+    cfg = load_config(a.env, a.presets, results_prefix=a.results_prefix, raw_prefix=a.raw_prefix)
+    start, end = _range(a)
+    specs = cfg.instruments_for(a.preset, a.instruments.split(",") if a.instruments else None,
+                                a.sites.split(",") if a.sites else None, start, end)
+    store = ReadOnlyStore(cfg.storage)
+    log = lambda msg: print(msg, file=sys.stderr, flush=True)  # noqa: E731
+    log(f"{len(specs)} instruments, {start} .. {end}")
+    inv = build_inventory(store, cfg.storage, specs, start, end, use_raw=not a.no_raw, tag_lines=cfg.tag_lines)
+    log(f"inventory: {len(inv.records)} records, {store.n_list_calls} LIST pages")
+    df = inv.records
+    if not a.no_npz:
+        df = add_npz_metrics(df, store, cfg.thresholds, cache_dir=a.cache, workers=a.workers, progress=log)
+        log(f"npz metrics: {int(df.npz_key.notna().sum())} rows, {store.n_gets} downloads, "
+            f"{int(df.npz_error.notna().sum())} unreadable")
+    out = Path(a.out)
+    out.mkdir(parents=True, exist_ok=True)
+    df.to_parquet(out / "nights.parquet", index=False)
+    df.to_csv(out / "nights.csv", index=False)
+    inv.orphans.to_csv(out / "orphans.csv", index=False)
+    raw_missing(df).to_csv(out / "raw_missing.csv", index=False)
+    log(f"wrote {out}/nights.parquet, nights.csv, orphans.csv, raw_missing.csv")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="python -m airglow.fpi_uptime", description=__doc__)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -107,6 +137,15 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--out", help="write inventory.parquet/.csv and orphans.csv here")
     p.add_argument("--max-rows", type=int, default=80)
     p.set_defaults(func=cmd_inventory)
+
+    p = sub.add_parser("run", help="build the per-night table (inventory + npz metrics)")
+    _add_common(p)
+    p.add_argument("--out", required=True, help="output directory")
+    p.add_argument("--cache", help="cache directory for per-file metrics (keyed by key + ETag)")
+    p.add_argument("--workers", type=int, default=8, help="parallel downloads")
+    p.add_argument("--no-raw", action="store_true", help="skip raw listing (npz only)")
+    p.add_argument("--no-npz", action="store_true", help="skip npz downloads (tier 1 only)")
+    p.set_defaults(func=cmd_run)
     a = ap.parse_args(argv)
     return a.func(a)
 

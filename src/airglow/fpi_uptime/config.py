@@ -38,6 +38,8 @@ DEFAULT_THRESHOLDS: dict[str, float] = {
     "cloud_some": -22.0,           # Clouds.mean > this -> W1T1
     "cloud_cloudy": -10.0,         # Clouds.mean > this -> W2
     "ccd_warm_c": -60.0,           # CCD temperature above this -> flagged
+    "sigma_wind_max": 100.0,       # sigma_fit_LOSwind above this -> W2T2
+    "sigma_T_max": 100.0,          # sigma_T above this -> W2T2
     "cloudy_night_frac": 0.5,      # category CLOUDY if cloud_frac_cloudy >= this
     "degraded_wq0_frac": 0.5,      # category DEGRADED if frac_wq0 < this
 }
