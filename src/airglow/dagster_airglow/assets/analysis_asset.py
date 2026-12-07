@@ -470,6 +470,64 @@ def upload_results(
     return uploaded_files
 
 
+def tagged_instrsitedate(instrsitedate: str, sky_line_tag: str) -> str:
+    """Base name process_instr uses for a tag's npz/log (no suffix for 'X')."""
+    if sky_line_tag == "X":
+        return instrsitedate
+    return f"{instrsitedate}_{sky_line_tag.lower()}"
+
+
+def failed_logs_prefix(results_path: str, year) -> str:
+    """S3 prefix for logs of line-nights that ended without an npz."""
+    return f"{results_path}/{year}/failed"
+
+
+def quarantine_failed_logs(
+    context: dg.AssetExecutionContext,
+    s3: S3ResourceNCSA,
+    local_paths: list[str],
+    failed_prefix: str,
+) -> list[str]:
+    """Upload logs of a failed line-night to *failed_prefix* and delete them locally.
+
+    Deleting them keeps a later successful tag's upload_results (which uploads
+    the whole results directory) from pushing them into results/, where they
+    could overwrite the log of an earlier good run. Upload problems are logged
+    but never raised, so they cannot mask the processing error.
+    """
+    bucket_name = EnvVar("DEST_BUCKET").get_value()
+    uploaded = []
+    for local_path in local_paths:
+        if not os.path.exists(local_path):
+            continue
+        s3_key = f"{failed_prefix}/{os.path.basename(local_path)}"
+        try:
+            s3.get_client().upload_file(local_path, bucket_name, s3_key)
+            uploaded.append(s3_key)
+            context.log.info(f"Uploaded failure log to s3://{bucket_name}/{s3_key}")
+        except Exception as e:
+            context.log.warning(f"Could not upload failure log {local_path}: {e}")
+        os.remove(local_path)
+    return uploaded
+
+
+def clear_failed_logs(
+    context: dg.AssetExecutionContext,
+    s3: S3ResourceNCSA,
+    name: str,
+    failed_prefix: str,
+) -> None:
+    """Remove failure logs of an earlier attempt once *name* has succeeded,
+    so failed/ only lists line-nights that currently have no npz."""
+    bucket_name = EnvVar("DEST_BUCKET").get_value()
+    for suffix in (".log", "_laser.log"):
+        s3_key = f"{failed_prefix}/{name}{suffix}"
+        try:
+            s3.get_client().delete_object(Bucket=bucket_name, Key=s3_key)
+        except Exception as e:
+            context.log.warning(f"Could not remove old failure log {s3_key}: {e}")
+
+
 def analyze_data(
     context: dg.AssetExecutionContext,
     config: AnalysisConfig,
@@ -579,6 +637,10 @@ def analyze_data(
                     processing_stats["total_processed"] += 1
                     processing_stats["sky_line_tags_processed"].append(sky_line_tag)
 
+                    tag_name = tagged_instrsitedate(instrsitedate, sky_line_tag)
+                    tag_log = os.path.join(results_stub, f"{tag_name}.log")
+                    failed_prefix = failed_logs_prefix(EnvVar("RESULTS_PATH").get_value(), year)
+
                     context.log.info(f"Processing sky line tag: {sky_line_tag}")
                     context.log.info(f"Cloud directory: {bw_dir}")
 
@@ -634,6 +696,7 @@ def analyze_data(
 
                             processing_stats["successful"] += 1
                             context.log.info(f"Successfully processed and uploaded results for {sky_line_tag}")
+                            clear_failed_logs(context, s3, tag_name, failed_prefix)
 
                         except Exception as upload_error:
                             error_handler._handle_processing_error(
@@ -651,10 +714,18 @@ def analyze_data(
                             warning_message=warning_message,
                             metadata=step_context
                         )
+                        quarantine_failed_logs(context, s3, [tag_log], failed_prefix)
 
                     except BadLaserError as base_laser_error:
                         warning_message = f"Bad laser images for {instr_name} on {datestr}. Attempting zenith reference."
                         context.log.warning(warning_message)
+
+                        # The zenith attempt rewrites the log; keep the laser attempt's
+                        # log outside results_stub in case the zenith attempt fails too.
+                        laser_log = os.path.join(instr_temp, "failed_logs", f"{tag_name}_laser.log")
+                        if os.path.exists(tag_log):
+                            os.makedirs(os.path.dirname(laser_log), exist_ok=True)
+                            os.replace(tag_log, laser_log)
 
                         try:
                             warning = FPIprocess.process_instr(
@@ -700,6 +771,7 @@ def analyze_data(
 
                                 processing_stats["successful"] += 1
                                 context.log.info(f"Successfully processed and uploaded results for {sky_line_tag}")
+                                clear_failed_logs(context, s3, tag_name, failed_prefix)
 
                             except Exception as upload_error:
                                 error_handler._handle_processing_error(
@@ -722,6 +794,7 @@ def analyze_data(
                                 processing_error,
                                 step_context
                             )
+                            quarantine_failed_logs(context, s3, [tag_log, laser_log], failed_prefix)
                             context.log.warning(f"Continuing processing despite error in {sky_line_tag}: {error_type}")
                             continue
 
@@ -733,6 +806,7 @@ def analyze_data(
                             processing_error,
                             step_context
                         )
+                        quarantine_failed_logs(context, s3, [tag_log], failed_prefix)
                         context.log.warning(f"Continuing processing despite error in {sky_line_tag}: {error_type}")
                         continue
 
