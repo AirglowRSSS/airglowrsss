@@ -77,7 +77,7 @@ def lanes(df: pd.DataFrame, by: str) -> tuple[pd.DataFrame, list[tuple[str, str,
             if ((dep[key] == g) & (dep.line == line)).any():
                 insts = ""
                 if by == "site":
-                    insts = ",".join(sorted(set(",".join(dep[(dep.site == g)].instruments).split(","))))
+                    insts = ",".join(sorted(set(",".join(dep[(dep.site == g)].instruments).split(",")) - {""}))
                 else:
                     insts = ",".join(sorted(set(dep[dep.instrument == g].site.dropna())))
                 name = g.upper() if by == "site" else g

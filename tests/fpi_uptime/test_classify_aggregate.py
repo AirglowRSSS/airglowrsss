@@ -133,3 +133,9 @@ def test_markdown_has_tables_and_notes():
     assert "## Summary by instrument" in md and "## Summary by site" in md
     assert "| minime12 | red | 4 | 75% |" in md
     assert "zenith reference" in md and "## Definitions" in md
+
+
+def test_site_instruments_exclude_undeployed():
+    rows = [rec(night=1), rec(night=1, instrument="minime13", deployed=False, npz_key=None, n_raw_sky=0)]
+    s = summarize(classify(pd.DataFrame(rows), TH), "site", "range")
+    assert s[s.period == "total"].instruments.iloc[0] == "minime12"

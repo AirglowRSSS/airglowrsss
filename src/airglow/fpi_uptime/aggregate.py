@@ -44,14 +44,15 @@ def collapse_sites(df: pd.DataFrame) -> pd.DataFrame:
     """One row per (site, line, night): the best-ranked instrument's record.
 
     Used for site statistics: a site-night counts as observed if any instrument
-    there observed it. ``instruments`` lists every instrument with a row there.
+    there observed it. ``instruments`` lists the instruments deployed there that night.
     """
     d = df[df.site.notna()].copy()
     d["_rank"] = d.category.map(CATEGORY_RANK).fillna(-1)
     d = d.sort_values(["site", "line", "night", "_rank"], ascending=[True, True, True, False])
-    inst = d.groupby(["site", "line", "night"]).instrument.agg(lambda x: ",".join(sorted(set(x))))
+    dep = d[~d.category.isin(EXCLUDED)]   # e.g. a preset-excluded test period isn't listed
+    inst = dep.groupby(["site", "line", "night"]).instrument.agg(lambda x: ",".join(sorted(set(x))))
     best = d.drop_duplicates(["site", "line", "night"]).drop(columns="_rank").set_index(["site", "line", "night"])
-    best["instruments"] = inst
+    best["instruments"] = inst.reindex(best.index).fillna("")
     return best.reset_index()
 
 
@@ -108,7 +109,7 @@ def summarize(df: pd.DataFrame, by: str = "instrument", period: str = "month",
     rows = []
     for (k, line), g in d.groupby([key, "line"], sort=True):
         sites = ",".join(sorted(set(g.site.dropna()))) if by == "instrument" else ",".join(
-            sorted(set(",".join(g.instruments).split(","))))
+            sorted(set(",".join(g.instruments).split(",")) - {""}))
         for p, gp in g.groupby("period", sort=True):
             rows.append({key: k, "line": line, "period": p, **_metrics(gp)})
         rows.append({key: k, "line": line, "period": "total",
