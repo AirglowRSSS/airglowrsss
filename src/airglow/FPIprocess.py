@@ -17,7 +17,7 @@ import pytz
 import multiprocessing
 import subprocess
 import re
-from airglow.exceptions import NoLaserImagesError
+from airglow.exceptions import NoLaserImagesError, BadLaserError
 import airglow.fpiinfo as fpiinfo
 import matplotlib.pyplot as plt
 import traceback
@@ -473,7 +473,8 @@ def process_instr(instr_name ,year, doy,
     if not laser_fns and sky_fns and reference=='laser': # This is not a big deal if reference=='zenith'
         logfile.write(datetime.datetime.now().strftime('%m/%d/%Y %H:%M:%S %p: ') + 'No %s laser data found between %s and %s. Sky data found. <BADLASER> \n' % (instr_name, str(start_dt), str(stop_dt)))
         logfile.close()
-        raise Exception('No %s laser data found between %s and %s. Sky data found.\n' % (instr_name, str(start_dt), str(stop_dt)))
+        # BadLaserError so callers (e.g. Dagster analyze_data) fall back to reference='zenith'
+        raise BadLaserError('No %s laser data found between %s and %s. Sky data found. <BADLASER>\n' % (instr_name, str(start_dt), str(stop_dt)))
 
     # More than 90% of sky images were taken under too hot conditions
     if not use_npz and sky_fns:
