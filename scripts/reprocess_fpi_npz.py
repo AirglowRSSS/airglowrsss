@@ -34,6 +34,7 @@ from datetime import datetime, timedelta
 
 from dotenv import load_dotenv
 
+from botocore.exceptions import ClientError
 from dagster import EnvVar
 from dagster_mysql import MySQLResource
 from dagster_ncsa import S3ResourceNCSA
@@ -46,6 +47,7 @@ from airglow.exceptions import (
     LaserProcessingError,
 )
 from airglow.GitHubIssueHandler import IssueType, SiteIssueManager
+from airglow.dagster_airglow.assets.analysis_asset import cloud_night_keys
 from airglow.github_config import github_config
 
 # Maps exception types to GitHub issue subject-line prefixes. Walked via
@@ -116,11 +118,20 @@ def _download_flat(s3_client, bucket, keys, target_dir, logger):
     return created
 
 
-def download_cloud_sensor_data(s3, bucket, site, year, instr_temp, logger):
-    """Downloads Boltwood cloud-sensor .txt files for (site, year)."""
-    cloud_cover_path = f"cloudsensor/{site}/{year}"
-    files = s3.list_files(bucket, cloud_cover_path, ".txt")
-    return _download_preserving_path(s3.get_client(), bucket, files, instr_temp, logger)
+def download_cloud_sensor_data(s3, bucket, site, datestr, instr_temp, logger):
+    """Downloads the Boltwood cloud-sensor logs the night of datestr needs
+    (see analysis_asset.cloud_night_keys), skipping any that do not exist."""
+    s3_client = s3.get_client()
+    created = []
+    for key in cloud_night_keys(site, datestr):
+        try:
+            created += _download_preserving_path(s3_client, bucket, [key], instr_temp, logger)
+        except ClientError as e:
+            if e.response.get("Error", {}).get("Code") in ("404", "NoSuchKey"):
+                logger.info(f"Cloud cover file not found, skipping: {key}")
+                continue
+            raise
+    return created
 
 
 def download_existing_npz_and_log(s3, bucket, results_path, year, instrsitedate, results_stub, logger):
@@ -183,7 +194,7 @@ def reprocess_one(
 
         # NOTE: no raw fpi/ laser or sky images are downloaded here -- use_npz=True
         # skips FPI.ParameterFit entirely and loads FPI_Results from the npz below.
-        download_cloud_sensor_data(s3, bucket, site, year, instr_temp, logger)
+        download_cloud_sensor_data(s3, bucket, site, datestr, instr_temp, logger)
         download_existing_npz_and_log(s3, bucket, results_path, year, instrsitedate, results_stub, logger)
 
         warning = FPIprocess.process_instr(

@@ -208,6 +208,26 @@ def createL1ASCII(NPZ,OUT):
 
 
 
+def get_bw_log_path(bw_dir, site_name, dt, nominal_year):
+    '''
+    Return the path of the Boltwood cloud-sensor log for the local date of dt,
+    i.e. bw_dir/<site>/<YYYY>/Cloud_<site>_<YYYYMMDD>.txt.
+
+    A log is normally stored under the year of its own date, but the upload
+    stores it under the year of the night it arrived with, so a Jan 1 log can
+    sit in the previous year's folder. The log's own year is tried first, then
+    nominal_year (the year of the night being processed). If neither exists,
+    the own-year path is returned and the reader treats it as missing.
+    '''
+    fname = 'Cloud_' + site_name + '_' + dt.strftime('%Y%m%d') + '.txt'
+    candidates = [bw_dir + site_name + '/' + dt.strftime('%Y') + '/' + fname,
+                  bw_dir + site_name + '/' + str(nominal_year) + '/' + fname]
+    for path in candidates:
+        if os.path.exists(path):
+            return path
+    return candidates[0]
+
+
 def get_all_laser_images(direc):
     '''
     Return all laser images in the specified directory, as a list of strings.
@@ -372,8 +392,6 @@ def process_instr(instr_name ,year, doy,
 
     # Construct the directories to the relevant data products
     data_stub      = fpi_dir + instr_name + '/' + site_name + '/'
-    bw_dir_stub    = bw_dir + site_name + '/' + str(year) + '/'
-    bw_name_stub   = 'Cloud_' + site_name + '_'
     x300_dir_stub  = x300_dir + site_name + '/'
     x300_name_stub = 'TempL_' + site_name + '_'
     x300_00_name_stub = 'TempL00_' + site_name + '_'
@@ -519,11 +537,13 @@ def process_instr(instr_name ,year, doy,
         FPI_Results['EtalonOutside'] = None
     try:
         # call modules from BoltWood for the two days required and combine the data
+        bw_fn_first = get_bw_log_path(bw_dir, site_name, FPI_Results['sky_times'][0], year)
+        bw_fn_last = get_bw_log_path(bw_dir, site_name, FPI_Results['sky_times'][-1], year)
         if (FPI_Results['sky_times'][0].strftime("%Y%m%d") == FPI_Results['sky_times'][-1].strftime("%Y%m%d")):
             # DEBUG
-            print(bw_dir_stub + bw_name_stub + FPI_Results['sky_times'][0].strftime("%Y%m%d") + ".txt")
+            print(bw_fn_first)
             bw_date, bw_sky, bw_amb = BoltwoodSensor.ReadTempLog(
-                    bw_dir_stub + bw_name_stub + FPI_Results['sky_times'][0].strftime("%Y%m%d") + ".txt",
+                    bw_fn_first,
                     tz=site['Timezone']
                     )
             x_date, x_dome, x_in = X300Sensor.ReadTempLog(
@@ -540,14 +560,14 @@ def process_instr(instr_name ,year, doy,
                     )
         else:
             # DEBUG
-            print(bw_dir_stub + bw_name_stub + FPI_Results['sky_times'][0].strftime("%Y%m%d") + ".txt")
-            print(bw_dir_stub + bw_name_stub + FPI_Results['sky_times'][-1].strftime("%Y%m%d") + ".txt")
+            print(bw_fn_first)
+            print(bw_fn_last)
             bw_date1, bw_sky1, bw_amb1 = BoltwoodSensor.ReadTempLog(
-                    bw_dir_stub + bw_name_stub + FPI_Results['sky_times'][0].strftime("%Y%m%d") + ".txt",
+                    bw_fn_first,
                     tz=site['Timezone']
                     )
             bw_date2, bw_sky2, bw_amb2 = BoltwoodSensor.ReadTempLog(
-                    bw_dir_stub + bw_name_stub + FPI_Results['sky_times'][-1].strftime("%Y%m%d") + ".txt",
+                    bw_fn_last,
                     tz=site['Timezone']
                     )
             bw_date = np.hstack((bw_date1,bw_date2))

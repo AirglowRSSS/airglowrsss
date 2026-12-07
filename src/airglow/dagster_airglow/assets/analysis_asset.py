@@ -7,6 +7,7 @@ from typing import Dict, Any, Optional, List
 
 # Third-party imports
 import dagster as dg
+from botocore.exceptions import ClientError
 from dagster import EnvVar, MetadataValue
 from dagster_mysql import MySQLResource
 from dagster_ncsa import S3ResourceNCSA
@@ -35,11 +36,6 @@ class AnalysisConfig(dg.Config):
     def year(self) -> str:
         """Extract year from observation_date (format: YYYYMMDD)."""
         return self.observation_date[:4]
-
-    @property
-    def cloud_cover_path(self) -> str:
-        """Construct cloud cover path from site and year."""
-        return f"cloudsensor/{self.site}/{self.year}"
 
     @property
     def fpi_data_path(self) -> str:
@@ -334,6 +330,27 @@ def fpi_night_data_paths(
     return paths
 
 
+def cloud_night_keys(site: str, observation_date: str) -> list[str]:
+    """Return the S3 keys to try for the cloud-sensor logs one night needs.
+
+    FPIprocess.process_instr reads Cloud_{site}_{YYYYMMDD}.txt for the local
+    dates of the first and last sky image: observation_date and the day after.
+    A log is normally stored under its own year, but unzip_chunked_archive
+    stores it under the year of the night it was uploaded with, so when the
+    two differ (Dec 31 -> Jan 1) both year folders are tried.
+    """
+    nominal_dt = datetime.strptime(observation_date, "%Y%m%d")
+    keys = []
+    for offset in (0, 1):
+        log_dt = nominal_dt + timedelta(days=offset)
+        fname = f"Cloud_{site}_{log_dt:%Y%m%d}.txt"
+        for year_folder in (f"{log_dt:%Y}", f"{nominal_dt:%Y}"):
+            key = f"cloudsensor/{site}/{year_folder}/{fname}"
+            if key not in keys:
+                keys.append(key)
+    return keys
+
+
 def download_fpi_data(
     context: dg.AssetExecutionContext,
     s3: S3ResourceNCSA,
@@ -343,7 +360,7 @@ def download_fpi_data(
     instr_name,
     target_dir,
     fpi_data_paths: list[str],
-    cloud_cover_path: str,
+    cloud_cover_keys: list[str],
     bucket_prefix_dir: str = "",
 ):
     """Download FPI data files from cloud storage.
@@ -351,6 +368,8 @@ def download_fpi_data(
     *instr_name* must be supplied by the caller; this function no longer
     derives it internally. Every prefix in *fpi_data_paths* is downloaded;
     a prefix with no objects (e.g. a missing neighbouring folder) is skipped.
+    Each key in *cloud_cover_keys* is downloaded if it exists and skipped if
+    not (a missing log gives the "no cloud data" flag in process_instr).
     """
 
     created_files = []
@@ -378,10 +397,8 @@ def download_fpi_data(
 
     # Download cloud sensor data
     context.log.info(f"Downloading cloud sensor data for {site} on {datestr}")
-    context.log.info(f"Cloud cover path: {cloud_cover_path}")
-    files = s3.list_files(EnvVar("DEST_BUCKET").get_value(), cloud_cover_path, ".txt")
 
-    for f in files:
+    for f in cloud_cover_keys:
         relative_path = os.path.dirname(f[len(bucket_prefix_dir):])
         relative_file = f[len(bucket_prefix_dir):]
 
@@ -390,10 +407,17 @@ def download_fpi_data(
 
         local_file = os.path.join(target_dir, relative_file)
 
-        s3.get_client().download_file(
-            Bucket=EnvVar("DEST_BUCKET").get_value(), Key=f, Filename=local_file
-        )
+        try:
+            s3.get_client().download_file(
+                Bucket=EnvVar("DEST_BUCKET").get_value(), Key=f, Filename=local_file
+            )
+        except ClientError as e:
+            if e.response.get("Error", {}).get("Code") in ("404", "NoSuchKey"):
+                context.log.info(f"Cloud cover file not found, skipping: {f}")
+                continue
+            raise
 
+        context.log.info(f"Downloaded cloud cover file: {f}")
         created_files.append(local_file)
 
     return created_files
@@ -525,6 +549,8 @@ def analyze_data(
                     include_adjacent=config.include_adjacent_folders,
                 )
 
+                instr_cloud_cover_keys = cloud_night_keys(config.site, observation_date)
+
                 try:
                     download_fpi_data(
                         context=context,
@@ -535,7 +561,7 @@ def analyze_data(
                         instr_name=instr_name,
                         target_dir=instr_temp,
                         fpi_data_paths=instr_fpi_data_paths,
-                        cloud_cover_path=config.cloud_cover_path,
+                        cloud_cover_keys=instr_cloud_cover_keys,
                     )
                 except Exception as download_error:
                     error_handler._handle_processing_error(
@@ -544,7 +570,7 @@ def analyze_data(
                             "step": "data_download",
                             "instrument": instr_name,
                             "fpi_data_paths": instr_fpi_data_paths,
-                            "cloud_cover_path": config.cloud_cover_path,
+                            "cloud_cover_keys": instr_cloud_cover_keys,
                         }
                     )
                     raise
