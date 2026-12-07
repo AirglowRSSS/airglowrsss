@@ -5,8 +5,8 @@ Two colour schemes:
   an instrument/processing issue (laser failure, drift, degraded).
 - ``three``: green = good data, yellow = data but most of the night cloudy,
   red = data with an instrument issue.
-Nights without processed data are left blank (optionally a light grey for raw data
-that was never processed). Colours are the status palette, checked for colour-blind
+Nights without processed data are left blank (a light grey for raw data
+that was never processed, shown by default). Colours are the status palette, checked for colour-blind
 separation (the red is darkened so it differs from green in lightness, not just hue).
 """
 from __future__ import annotations
@@ -89,7 +89,7 @@ def lanes(df: pd.DataFrame, by: str) -> tuple[pd.DataFrame, list[tuple[str, str,
 
 def plot_timeline(df: pd.DataFrame, out_base: str | Path, by: str = "site", scheme: str = "three",
                   start: _dt.date | None = None, end: _dt.date | None = None, title: str | None = None,
-                  show_gaps: bool = False, show_deployment: bool = False, stats: bool = True,
+                  show_gaps: bool = True, show_deployment: bool = False, stats: bool = True,
                   formats=("png", "pdf")) -> list[Path]:
     import matplotlib
 
@@ -179,7 +179,7 @@ def plot_timeline(df: pd.DataFrame, out_base: str | Path, by: str = "site", sche
     year_span = f"{start:%Y-%m-%d} to {end:%Y-%m-%d}"
     fig.suptitle(title or f"FPI data availability, {year_span}", x=0.23, ha="left", fontsize=12, color=INK,
                  y=1 - 0.18 / max(2.6, height))
-    fig.text(0.23, 0.01, "Blank: no processed data. Uptime = nights with data / deployed nights; usable = nights "
+    fig.text(0.23, 0.01, ("Grey: raw data, never processed. " if show_gaps else "") + "Blank: no data. Uptime = nights with data / deployed nights; usable = nights "
              "with at least half the samples good (wq 0); laser = laser reference worked.",
              fontsize=7.5, color=INK_2, ha="left", va="bottom")
     out = []
@@ -188,4 +188,104 @@ def plot_timeline(df: pd.DataFrame, out_base: str | Path, by: str = "site", sche
         fig.savefig(p, facecolor="white")
         out.append(p)
     plt.close(fig)
+    return out
+
+
+# ------------------------------------------------------------------ interactive
+
+HOVER_FIELDS = [
+    # (column, label, format)
+    ("instrument", "Instrument", "s"), ("category", "Category", "s"), ("category_reason", "Why", "s"),
+    ("laser_status", "Laser", "s"), ("laser_reason", "Laser detail", "s"), ("reference", "Reference", "s"),
+    ("frac_wq0", "Good samples (wq 0)", "pct"), ("hours_wq0", "Hours good", "h"),
+    ("hours_obs", "Hours observed", "h"), ("cloud_frac_cloudy", "Cloudy samples", "pct"),
+    ("n_samples", "Samples", "n"), ("n_raw_sky", "Raw sky images", "n"), ("n_raw_laser", "Raw laser images", "n"),
+    ("n_laser_used", "Laser images used", "n"), ("npz_key", "npz", "s"),
+]
+
+
+def _fmt_cell(v, kind):
+    if v is None or (isinstance(v, float) and np.isnan(v)) or v is pd.NA:
+        return "–"
+    if kind == "pct":
+        return f"{100 * float(v):.0f}%"
+    if kind == "h":
+        return f"{float(v):.1f}"
+    if kind == "n":
+        return f"{int(v)}"
+    return str(v)
+
+
+def plot_timeline_html(df: pd.DataFrame, out_path: str | Path, by: str = "site", scheme: str = "three",
+                       start: _dt.date | None = None, end: _dt.date | None = None, title: str | None = None,
+                       show_gaps: bool = True, stats: bool = True, embed_js: bool = True) -> Path:
+    """Interactive version: one bar per night, hover shows the night record, legend toggles
+    statuses, drag to zoom on time (double-click resets)."""
+    import plotly.graph_objects as go
+
+    start = start or pd.to_datetime(df.night).min().date()
+    end = end or pd.to_datetime(df.night).max().date()
+    nd = pd.to_datetime(df.night).dt.date
+    df = df[(nd >= start) & (nd <= end)]
+    d, order = lanes(df, by)
+    if not order:
+        raise ValueError("nothing deployed in the selected range")
+    labels = [lab for _, _, lab in order]
+    lab_of = {(g, l): lab for g, l, lab in order}
+    d = d[[(g, l) in lab_of for g, l in zip(d._group, d.line)]].copy()
+    d["_lane"] = [lab_of[(g, l)] for g, l in zip(d._group, d.line)]
+    d["_status"] = night_status(d, scheme)
+    if not show_gaps:
+        d["_status"] = d._status.where(d._status != "gap")
+    d = d[d._status.notna()]
+    if "instruments" in d.columns:   # site view: name the instrument that supplied the night
+        d["instrument"] = d["instrument"].astype(str) + np.where(
+            d.instruments.str.contains(","), " (of " + d.instruments.astype(str) + ")", "")
+
+    styles = dict(STATUS_STYLE[scheme])
+    if show_gaps:
+        styles["gap"] = (GAP, "Raw data, not processed")
+    fields = [(c, lab, k) for c, lab, k in HOVER_FIELDS if c in d.columns]
+    fig = go.Figure()
+    day_ms = 86_400_000
+    for status, (color, name) in styles.items():
+        s = d[d._status == status]
+        if s.empty:
+            continue
+        custom = np.column_stack([[_fmt_cell(v, k) for v in s[c]] for c, _, k in fields]) if fields else None
+        tmpl = "<b>%{y}</b><br>Night %{base|%Y-%m-%d}<br>" + "<br>".join(
+            f"{lab}: %{{customdata[{i}]}}" for i, (_, lab, _) in enumerate(fields)) + f"<extra>{name}</extra>"
+        fig.add_trace(go.Bar(
+            y=s._lane, base=pd.to_datetime(s.night).dt.strftime("%Y-%m-%d"), x=[day_ms] * len(s),
+            orientation="h", name=name, marker=dict(color=color, line=dict(width=0)),
+            customdata=custom, hovertemplate=tmpl, width=0.72))
+    if stats:
+        summ = summarize(df, by, "range", start, end)
+        summ = summ[summ.period == "total"].set_index([by, "line"])
+        fig.add_annotation(xref="paper", yref="paper", x=1.01, y=1.0, yanchor="bottom", xanchor="left",
+                           showarrow=False, text="uptime · usable · laser",
+                           font=dict(size=11, color=INK_2, family="monospace"))
+        for g, l, lab in order:
+            if (g, l) in summ.index:
+                r = summ.loc[(g, l)]
+                txt = " · ".join(f"{v:.0f}%" if pd.notna(v) else "–"
+                                 for v in (r.uptime_pct, r.usable_pct, r.laser_uptime_pct))
+                fig.add_annotation(xref="paper", yref="y", x=1.01, y=lab, xanchor="left", showarrow=False,
+                                   text=txt, font=dict(size=12, color=INK, family="monospace"))
+    x1 = pd.Timestamp(end) + pd.Timedelta(days=1)
+    fig.update_layout(
+        title=dict(text=title or f"FPI data availability, {start} to {end}", font=dict(color=INK, size=18)),
+        barmode="overlay", bargap=0.2, plot_bgcolor="white", paper_bgcolor="white",
+        height=max(320, 140 + 34 * len(labels)), margin=dict(l=10, r=230 if stats else 20, t=90, b=60),
+        legend=dict(orientation="h", x=0, y=1.02, yanchor="bottom", font=dict(color=INK)),
+        hoverlabel=dict(bgcolor="white", font=dict(color=INK, size=12), align="left"),
+        font=dict(family="Helvetica, Arial, sans-serif", color=INK_2))
+    fig.update_xaxes(type="date", range=[pd.Timestamp(start), x1], showgrid=True, gridcolor=GRID,
+                     zeroline=False, rangeslider=dict(visible=False))
+    fig.update_yaxes(categoryorder="array", categoryarray=labels[::-1], autorange=False,
+                     range=[-0.6, len(labels) - 0.4], tickfont=dict(color=INK, size=12), fixedrange=True)
+    out = Path(out_path)
+    fig.write_html(out, include_plotlyjs=True if embed_js else "cdn", full_html=True,
+                   config={"displaylogo": False, "scrollZoom": False,
+                           "toImageButtonOptions": {"format": "png", "scale": 2}})
     return out

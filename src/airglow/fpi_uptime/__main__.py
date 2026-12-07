@@ -136,15 +136,22 @@ def cmd_run(a) -> int:
     return 0
 
 
-def write_plots(df, out: Path, by: str, scheme: str, start, end, title, log, show_gaps=False,
-                show_deployment=False) -> None:
-    from .plots import plot_timeline
+def write_plots(df, out: Path, by: str, scheme: str, start, end, title, log, show_gaps=True,
+                show_deployment=False, html=True) -> None:
+    from .plots import plot_timeline, plot_timeline_html
 
     base = out / f"uptime_{start:%Y%m%d}_{end:%Y%m%d}"
     for p in plot_timeline(df, base, by=by, scheme=scheme, start=start, end=end,
                            title=title or f"FPI data availability, {start} to {end}",
                            show_gaps=show_gaps, show_deployment=show_deployment):
         log(f"wrote {p}")
+    if html:
+        try:
+            p = plot_timeline_html(df, f"{base}.html", by=by, scheme=scheme, start=start, end=end,
+                                   title=title or f"FPI data availability, {start} to {end}", show_gaps=show_gaps)
+            log(f"wrote {p}")
+        except ImportError:
+            log("plotly not installed: skipped the interactive plot (pip install plotly)")
 
 
 def cmd_plot(a) -> int:
@@ -160,7 +167,7 @@ def cmd_plot(a) -> int:
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
     write_plots(df, out, a.by, a.scheme, start, end, a.title, lambda m: print(m, file=sys.stderr),
-                a.show_gaps, a.show_deployment)
+                not a.hide_gaps, a.show_deployment, not a.no_html)
     return 0
 
 
@@ -230,7 +237,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--start", type=_date)
     p.add_argument("--end", type=_date)
     p.add_argument("--title")
-    p.add_argument("--show-gaps", action="store_true", help="grey bars for raw data that was never processed")
+    p.add_argument("--hide-gaps", action="store_true", help="leave unprocessed raw nights blank instead of grey")
+    p.add_argument("--no-html", action="store_true", help="skip the interactive Plotly HTML")
     p.add_argument("--show-deployment", action="store_true", help="light background over deployed periods")
     p.add_argument("--reclassify", action="store_true")
     p.set_defaults(func=cmd_plot)

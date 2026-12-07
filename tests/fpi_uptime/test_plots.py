@@ -36,3 +36,14 @@ def test_render(tmp_path):
     for by in ("site", "instrument"):
         out = plot_timeline(df, tmp_path / f"u_{by}", by=by, scheme="three", formats=("png",))
         assert out[0].stat().st_size > 10_000
+
+
+def test_render_html(tmp_path):
+    import pytest
+    pytest.importorskip("plotly")
+    from airglow.fpi_uptime.plots import plot_timeline_html
+    rows = [rec(night=n) for n in range(1, 8)] + [rec(night=8, npz_key=None)]   # night 8: processing gap
+    df = classify(pd.DataFrame(rows), TH)
+    p = plot_timeline_html(df, tmp_path / "u.html", embed_js=False)
+    html = p.read_text()
+    assert "Raw data, not processed" in html and "Good data" in html and "BLO (minime12)" in html
