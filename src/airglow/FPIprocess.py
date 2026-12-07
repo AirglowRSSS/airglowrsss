@@ -26,6 +26,9 @@ import shutil
 from airglow.warning_log import WarningLog
 from os.path import basename
 
+# Sky line tags that denote the red (630.0 nm) line. 'X' predates filter wheels.
+RED_LINE_TAGS = ('X', 'XR')
+
 # For quick testing of these modules, force a reload
 #reload(FPIDisplay)
 #reload(FPI)
@@ -730,7 +733,8 @@ def process_instr(instr_name ,year, doy,
 
     ######### Quality Flags #########
     # Compute quality flags and write any tripped flags to log
-    [t_flag_manual, w_flag_manual] = fpiinfo.get_bad_data_flags(instr_name, nominal_dt)
+    # get_bad_data_flags returns [bad_wind_flag, bad_temp_flag]
+    [w_flag_manual, t_flag_manual] = fpiinfo.get_bad_data_flags(instr_name, nominal_dt)
     laser_drift = laser_is_drifting()
     logfile.write(datetime.datetime.now().strftime('%m/%d/%Y %H:%M:%S %p: ') + ' Quality Flag Calculation:\n')
     logfile.write('\t\tManual Wind Flag: %i\n' % w_flag_manual)
@@ -739,13 +743,16 @@ def process_instr(instr_name ,year, doy,
     logfile.write('\t\tSample-specific flags:\n')
     wind_quality_flag = np.zeros(len(FPI_Results['sky_times']))
     temp_quality_flag = np.zeros(len(FPI_Results['sky_times']))
+    # The low-skyI (OH contamination) test applies to the red line only.
+    skyI_thresh = instrument.get('skyI_quality_thresh')
+    check_skyI = (sky_line_tag in RED_LINE_TAGS) and (skyI_thresh is not None)
     for ii in range(len(FPI_Results['sky_times'])): # Loop over samples
         logfile.write('\t\t%s ' % FPI_Results['sky_fns'][ii].split('/')[-1])
         t_flag = 0 # default
         w_flag = 0 # default
         # The order here is important. It goes from least concerning to most
         # concerning.
-        if (sky_line_tag == 'X') and (FPI_Results['skyI'][ii] < instrument['skyI_quality_thresh'][0]):
+        if check_skyI and (FPI_Results['skyI'][ii] < skyI_thresh[0]):
             # The sky brightness is low enough that OH may be an issue. This only applies to red line.
             t_flag = 1
             w_flag = 1
@@ -779,7 +786,7 @@ def process_instr(instr_name ,year, doy,
             t_flag = 1
             w_flag = 2
             logfile.write('[cloud>%.0f: W2T1] '%cloud_thresh[1])
-        if (sky_line_tag == 'X') and (FPI_Results['skyI'][ii] < instrument['skyI_quality_thresh'][1]):
+        if check_skyI and (FPI_Results['skyI'][ii] < skyI_thresh[1]):
             # The sky brightness is low enough that OH is almost certainly issue. This only applies to red line.
             t_flag = 2
             w_flag = 2
