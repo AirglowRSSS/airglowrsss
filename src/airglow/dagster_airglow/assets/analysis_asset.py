@@ -25,6 +25,11 @@ class AnalysisConfig(dg.Config):
     observation_date: str = "20250429"
     instrument_name: Optional[str] = None
     fail_asset_on_all_errors: bool = False  # Set to True if you want the asset to fail when all processing fails
+    # Also download the raw folders for the day before and after observation_date.
+    # FPIprocess.process_instr defines a night as solar noon to solar noon and
+    # searches all three folders, since images are not always filed under the
+    # night's own date. False downloads only the night's own folder.
+    include_adjacent_folders: bool = True
 
     @property
     def year(self) -> str:
@@ -306,6 +311,29 @@ def get_all_instruments(site, year, doy) -> list[str]:
     return list(fpiinfo.get_instr_at(site, nominal_dt))
 
 
+def fpi_night_data_paths(
+    instr_name: str,
+    site: str,
+    observation_date: str,
+    include_adjacent: bool = True,
+) -> list[str]:
+    """Return the S3 raw-data prefixes needed to process one night.
+
+    With *include_adjacent*, returns the folders for observation_date - 1,
+    observation_date and observation_date + 1 (in that order), each under its
+    own year, matching the folders FPIprocess.process_instr searches.
+    """
+    nominal_dt = datetime.strptime(observation_date, "%Y%m%d")
+    offsets = (-1, 0, 1) if include_adjacent else (0,)
+    paths = []
+    for offset in offsets:
+        dir_dt = nominal_dt + timedelta(days=offset)
+        paths.append(
+            f"fpi/{instr_name}/{site}/{dir_dt:%Y}/{dir_dt:%Y%m%d}"
+        )
+    return paths
+
+
 def download_fpi_data(
     context: dg.AssetExecutionContext,
     s3: S3ResourceNCSA,
@@ -314,36 +342,39 @@ def download_fpi_data(
     datestr,
     instr_name,
     target_dir,
-    fpi_data_path: str,
+    fpi_data_paths: list[str],
     cloud_cover_path: str,
     bucket_prefix_dir: str = "",
 ):
     """Download FPI data files from cloud storage.
 
     *instr_name* must be supplied by the caller; this function no longer
-    derives it internally.
+    derives it internally. Every prefix in *fpi_data_paths* is downloaded;
+    a prefix with no objects (e.g. a missing neighbouring folder) is skipped.
     """
 
     created_files = []
 
     # Download FPI data
-    context.log.info(f"Downloading FPI data for {fpi_data_path}")
+    for fpi_data_path in fpi_data_paths:
+        context.log.info(f"Downloading FPI data for {fpi_data_path}")
 
-    files = s3.list_files(EnvVar("DEST_BUCKET").get_value(), fpi_data_path, "")
+        files = s3.list_files(EnvVar("DEST_BUCKET").get_value(), fpi_data_path, "")
+        context.log.info(f"Found {len(files)} file(s) under {fpi_data_path}")
 
-    for f in files:
-        relative_path = os.path.dirname(f[len(bucket_prefix_dir):])
-        relative_file = f[len(bucket_prefix_dir):]
+        for f in files:
+            relative_path = os.path.dirname(f[len(bucket_prefix_dir):])
+            relative_file = f[len(bucket_prefix_dir):]
 
-        local_path = os.path.join(target_dir, relative_path)
-        os.makedirs(local_path, exist_ok=True)
+            local_path = os.path.join(target_dir, relative_path)
+            os.makedirs(local_path, exist_ok=True)
 
-        local_file = os.path.join(target_dir, relative_file)
-        s3.get_client().download_file(
-            Bucket=EnvVar("DEST_BUCKET").get_value(), Key=f, Filename=local_file
-        )
+            local_file = os.path.join(target_dir, relative_file)
+            s3.get_client().download_file(
+                Bucket=EnvVar("DEST_BUCKET").get_value(), Key=f, Filename=local_file
+            )
 
-        created_files.append(local_file)
+            created_files.append(local_file)
 
     # Download cloud sensor data
     context.log.info(f"Downloading cloud sensor data for {site} on {datestr}")
@@ -487,8 +518,11 @@ def analyze_data(
                                   madrigal_stub, share_stub, temp_plots_stub]:
                     os.makedirs(directory, exist_ok=True)
 
-                instr_fpi_data_path = (
-                    f"fpi/{instr_name}/{config.site}/{config.year}/{observation_date}"
+                instr_fpi_data_paths = fpi_night_data_paths(
+                    instr_name,
+                    config.site,
+                    observation_date,
+                    include_adjacent=config.include_adjacent_folders,
                 )
 
                 try:
@@ -500,7 +534,7 @@ def analyze_data(
                         datestr=observation_date,
                         instr_name=instr_name,
                         target_dir=instr_temp,
-                        fpi_data_path=instr_fpi_data_path,
+                        fpi_data_paths=instr_fpi_data_paths,
                         cloud_cover_path=config.cloud_cover_path,
                     )
                 except Exception as download_error:
@@ -509,7 +543,7 @@ def analyze_data(
                         {
                             "step": "data_download",
                             "instrument": instr_name,
-                            "fpi_data_path": instr_fpi_data_path,
+                            "fpi_data_paths": instr_fpi_data_paths,
                             "cloud_cover_path": config.cloud_cover_path,
                         }
                     )
