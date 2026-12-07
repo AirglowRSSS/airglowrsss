@@ -131,6 +131,36 @@ def cmd_run(a) -> int:
     if not a.no_npz:
         title = a.title or (f"FPI uptime: preset {a.preset}" if a.preset else "FPI uptime")
         write_summaries(df, out, a.period, a.by, start, end, title, log)
+        write_plots(df, out, "site" if a.by in ("site", "both") else "instrument", a.scheme, start, end,
+                    a.title, log)
+    return 0
+
+
+def write_plots(df, out: Path, by: str, scheme: str, start, end, title, log, show_gaps=False,
+                show_deployment=False) -> None:
+    from .plots import plot_timeline
+
+    base = out / f"uptime_{start:%Y%m%d}_{end:%Y%m%d}"
+    for p in plot_timeline(df, base, by=by, scheme=scheme, start=start, end=end,
+                           title=title or f"FPI data availability, {start} to {end}",
+                           show_gaps=show_gaps, show_deployment=show_deployment):
+        log(f"wrote {p}")
+
+
+def cmd_plot(a) -> int:
+    from .classify import classify
+    from .config import load_config
+
+    cfg = load_config(None, a.presets)
+    df = pd.read_parquet(a.nights)
+    if a.reclassify or "category" not in df.columns:
+        df = classify(df, cfg.thresholds, cfg.category_order)
+    start = a.start or pd.to_datetime(df.night).min().date()
+    end = a.end or pd.to_datetime(df.night).max().date()
+    out = Path(a.out)
+    out.mkdir(parents=True, exist_ok=True)
+    write_plots(df, out, a.by, a.scheme, start, end, a.title, lambda m: print(m, file=sys.stderr),
+                a.show_gaps, a.show_deployment)
     return 0
 
 
@@ -185,8 +215,25 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--no-npz", action="store_true", help="skip npz downloads (tier 1 only)")
     p.add_argument("--period", choices=["month", "year", "range"], default="month")
     p.add_argument("--by", choices=["instrument", "site", "both"], default="both")
-    p.add_argument("--title", help="title for summary.md")
+    p.add_argument("--title", help="title for summary.md and the plot")
+    p.add_argument("--scheme", choices=["two", "three"], default="three",
+                   help="plot colours: two = green/yellow (instrument issue); "
+                        "three = green/yellow (cloudy)/red (instrument issue)")
     p.set_defaults(func=cmd_run)
+
+    p = sub.add_parser("plot", help="availability timeline from an existing nights.parquet (no bucket access)")
+    p.add_argument("--nights", required=True)
+    p.add_argument("--out", required=True)
+    p.add_argument("--presets", help="presets YAML (thresholds, category order)")
+    p.add_argument("--by", choices=["site", "instrument"], default="site")
+    p.add_argument("--scheme", choices=["two", "three"], default="three")
+    p.add_argument("--start", type=_date)
+    p.add_argument("--end", type=_date)
+    p.add_argument("--title")
+    p.add_argument("--show-gaps", action="store_true", help="grey bars for raw data that was never processed")
+    p.add_argument("--show-deployment", action="store_true", help="light background over deployed periods")
+    p.add_argument("--reclassify", action="store_true")
+    p.set_defaults(func=cmd_plot)
 
     p = sub.add_parser("summarize", help="summaries from an existing nights.parquet (no bucket access)")
     p.add_argument("--nights", required=True)
