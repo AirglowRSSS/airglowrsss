@@ -20,7 +20,7 @@ NPZ_METRIC_COLUMNS = [
     "reference", "n_samples", "n_zenith_samples",
     "sky_first_utc", "sky_last_utc", "hours_span", "hours_obs",
     "frac_wq0", "frac_wq1", "frac_wq2", "frac_tq0", "frac_tq1", "frac_tq2",
-    "hours_wq0", "hours_tq0",
+    "hours_wq0", "hours_tq0", "hours_wq01", "hours_tq01",
     "cloud_sensor_ok", "cloud_frac_some", "cloud_frac_cloudy", "cloud_median",
     "median_skyI", "median_sky_ccd_temp", "frac_ccd_warm",
     "n_laser_used", "laser_I_median", "n_laser_I_dev", "laser_I_frac_dev", "laser_dev_flag",
@@ -166,7 +166,9 @@ def _sample_hours(times: list[_dt.datetime], gap_factor: float = 3.0) -> np.ndar
 def _section(flags: np.ndarray, hours: np.ndarray, prefix: str, hours_key: str) -> dict:
     n = flags.size
     out = {f"frac_{prefix}{k}": (float(np.mean(flags == k)) if n else float("nan")) for k in (0, 1, 2)}
-    out[hours_key] = float(hours[flags == 0].sum()) if (n and hours.size == n) else float("nan")
+    ok = bool(n and hours.size == n)
+    out[hours_key] = float(hours[flags == 0].sum()) if ok else float("nan")
+    out[hours_key + "1"] = float(hours[flags <= 1].sum()) if ok else float("nan")   # hours_wq01 / hours_tq01
     return out
 
 
@@ -273,7 +275,7 @@ def flag_context(instrument: str, night, tag: str | None) -> dict:
     return {"tag": tag, "skyI_thresh": [float(q[0]), float(q[1])],
             "skyB_thresh": float(info.get("skyB_quality_thresh", np.inf)), "manual": manual}
 
-CACHE_VERSION = 2   # bump when npz_metrics() output changes
+CACHE_VERSION = 3   # bump when npz_metrics() output changes
 
 
 def add_npz_metrics(records, store, thresholds: dict[str, float], cache_dir=None,

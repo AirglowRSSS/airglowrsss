@@ -30,5 +30,10 @@ presets:
 # X predates filter wheels and is the red line.
 tag_lines: {}
 
+# Optional: order in which night categories are tested (first match wins).
+# Default: NOT_DEPLOYED, NOT_EXPECTED, NO_DATA, NO_DATA_OR_GAP, PROCESSING_GAP,
+#          UNCLASSIFIED, LASER_FAIL, CLOUDY, SLIGHT_CLOUD, DEGRADED, GOOD
+# category_order: [...]
+
 # Optional threshold overrides (names as in config.DEFAULT_THRESHOLDS)
 thresholds: {}

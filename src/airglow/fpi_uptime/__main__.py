@@ -120,11 +120,49 @@ def cmd_run(a) -> int:
             f"{int(df.npz_error.notna().sum())} unreadable")
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
+    if not a.no_npz:
+        from .classify import classify
+        df = classify(df, cfg.thresholds, cfg.category_order)
     df.to_parquet(out / "nights.parquet", index=False)
     df.to_csv(out / "nights.csv", index=False)
     inv.orphans.to_csv(out / "orphans.csv", index=False)
     raw_missing(df).to_csv(out / "raw_missing.csv", index=False)
     log(f"wrote {out}/nights.parquet, nights.csv, orphans.csv, raw_missing.csv")
+    if not a.no_npz:
+        title = a.title or (f"FPI uptime: preset {a.preset}" if a.preset else "FPI uptime")
+        write_summaries(df, out, a.period, a.by, start, end, title, log)
+    return 0
+
+
+def write_summaries(df, out: Path, period: str, by: str, start, end, title: str, log) -> None:
+    from .aggregate import report_notes, summarize, summary_markdown
+
+    bys = ["instrument", "site"] if by == "both" else [by]
+    sums = {}
+    for b in bys:
+        sums[b] = summarize(df, b, period, start, end)
+        name = f"summary_{period}.csv" if len(bys) == 1 else f"summary_{period}_by_{b}.csv"
+        sums[b].to_csv(out / name, index=False)
+        log(f"wrote {out}/{name}")
+    (out / "summary.md").write_text(summary_markdown(df, sums, start, end, title, period, report_notes(df)))
+    log(f"wrote {out}/summary.md")
+
+
+def cmd_summarize(a) -> int:
+    from .classify import classify
+    from .config import load_config
+
+    cfg = load_config(None, a.presets)
+    df = pd.read_parquet(a.nights)
+    if a.reclassify or "category" not in df.columns:
+        df = classify(df, cfg.thresholds, cfg.category_order)
+    start = a.start or pd.to_datetime(df.night).min().date()
+    end = a.end or pd.to_datetime(df.night).max().date()
+    df = df[(pd.to_datetime(df.night).dt.date >= start) & (pd.to_datetime(df.night).dt.date <= end)]
+    out = Path(a.out)
+    out.mkdir(parents=True, exist_ok=True)
+    write_summaries(df, out, a.period, a.by, start, end, a.title or "FPI uptime",
+                    lambda m: print(m, file=sys.stderr))
     return 0
 
 
@@ -145,7 +183,22 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--workers", type=int, default=8, help="parallel downloads")
     p.add_argument("--no-raw", action="store_true", help="skip raw listing (npz only)")
     p.add_argument("--no-npz", action="store_true", help="skip npz downloads (tier 1 only)")
+    p.add_argument("--period", choices=["month", "year", "range"], default="month")
+    p.add_argument("--by", choices=["instrument", "site", "both"], default="both")
+    p.add_argument("--title", help="title for summary.md")
     p.set_defaults(func=cmd_run)
+
+    p = sub.add_parser("summarize", help="summaries from an existing nights.parquet (no bucket access)")
+    p.add_argument("--nights", required=True)
+    p.add_argument("--out", required=True)
+    p.add_argument("--presets", help="presets YAML (thresholds, category order)")
+    p.add_argument("--period", choices=["month", "year", "range"], default="month")
+    p.add_argument("--by", choices=["instrument", "site", "both"], default="both")
+    p.add_argument("--start", type=_date)
+    p.add_argument("--end", type=_date)
+    p.add_argument("--title")
+    p.add_argument("--reclassify", action="store_true", help="recompute categories with current thresholds")
+    p.set_defaults(func=cmd_summarize)
     a = ap.parse_args(argv)
     return a.func(a)
 

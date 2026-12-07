@@ -41,7 +41,8 @@ DEFAULT_THRESHOLDS: dict[str, float] = {
     "sigma_wind_max": 100.0,       # sigma_fit_LOSwind above this -> W2T2
     "sigma_T_max": 100.0,          # sigma_T above this -> W2T2
     "cloudy_night_frac": 0.5,      # category CLOUDY if cloud_frac_cloudy >= this
-    "degraded_wq0_frac": 0.5,      # category DEGRADED if frac_wq0 < this
+    "degraded_wq0_frac": 0.5,      # night is GOOD if frac_wq0 >= this; otherwise a cause is assigned
+    "slight_cloud_share": 0.5,     # ... SLIGHT_CLOUD if this share of the bad samples has sky-only causes
 }
 
 
@@ -141,6 +142,7 @@ class Config:
     thresholds: dict[str, float]
     presets: dict[str, dict[str, Any]]
     tag_lines: dict[str, str] = field(default_factory=lambda: dict(DEFAULT_TAG_LINES))
+    category_order: list[str] | None = None     # None = classify.DEFAULT_CATEGORY_ORDER
 
     def instruments_for(self, preset: str | None = None, names: list[str] | None = None,
                         sites: list[str] | None = None, start: _dt.date | None = None,
@@ -215,5 +217,7 @@ def load_config(env_file: str | os.PathLike | None = None,
     if unknown:
         raise ValueError(f"Unknown threshold names: {sorted(unknown)}")
     thresholds = {**DEFAULT_THRESHOLDS, **th_over}
+    with open(Path(presets_file) if presets_file else DEFAULT_PRESETS) as fh:
+        order = (yaml.safe_load(fh) or {}).get("category_order")
     return Config(StorageSettings.from_env(env_file, **storage_overrides), thresholds, presets,
-                  {**DEFAULT_TAG_LINES, **tag_lines})
+                  {**DEFAULT_TAG_LINES, **tag_lines}, list(order) if order else None)

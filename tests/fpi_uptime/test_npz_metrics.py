@@ -70,6 +70,7 @@ def test_quality_fractions_and_hours():
     m = npz_metrics(fake_results(wq=wq), TH)
     assert (m["frac_wq0"], m["frac_wq1"], m["frac_wq2"]) == (0.5, 0.25, 0.25)
     assert m["hours_wq0"] == pytest.approx(10 * 0.25)
+    assert m["hours_wq01"] == pytest.approx(15 * 0.25)
 
 
 def test_gap_does_not_count_as_observing_time():
