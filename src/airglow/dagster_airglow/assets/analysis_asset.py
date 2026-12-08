@@ -14,7 +14,7 @@ from dagster_mysql import MySQLResource
 from dagster_ncsa import S3ResourceNCSA
 
 # Local imports
-from airglow import FPIprocess, fpiinfo, fpi_names
+from airglow import FPIprocess, fpiinfo, fpi_names, cloud_baseline
 from airglow.exceptions import NoSkyImagesError, BadLaserError
 from airglow.GitHubIssueHandler import SiteIssueManager, IssueType
 from airglow.github_config import github_config
@@ -32,6 +32,13 @@ class AnalysisConfig(dg.Config):
     # searches all three folders, since images are not always filed under the
     # night's own date. False downloads only the night's own folder.
     include_adjacent_folders: bool = True
+    # Cloud flags relative to the site's clear-sky baseline (cloud_baseline.py):
+    # W1 above baseline + 8 C, W2 above baseline + 14 C, baseline from the
+    # summaries of the previous 30 cloud-sensor files. The night's own file is
+    # summarized and uploaded under cloud_baseline_prefix. False uses the fixed
+    # [-22, -10] thresholds and writes no summary.
+    use_cloud_baseline: bool = True
+    cloud_baseline_prefix: str = cloud_baseline.SUMMARY_PREFIX
 
     @property
     def year(self) -> str:
@@ -352,6 +359,58 @@ def cloud_night_keys(site: str, observation_date: str) -> list[str]:
     return keys
 
 
+def prepare_cloud_thresholds(
+    context,
+    s3_client,
+    bucket: str,
+    site: str,
+    observation_date: str,
+    local_root: str,
+    prefix: str = cloud_baseline.SUMMARY_PREFIX,
+) -> tuple[Optional[float], list[float]]:
+    """Summarize and upload the night's own cloud-sensor file, then return
+    (baseline, [W1, W2]) from the previous 30 files' summaries.
+
+    Never raises: any problem falls back to the fixed thresholds with a warning,
+    so cloud flags can never stop a night from being processed.
+    """
+    try:
+        site_info = fpiinfo.get_site_info(site)
+        own = [k for k in cloud_night_keys(site, observation_date)
+               if k.endswith(f"_{observation_date}.txt")]
+        local = next((os.path.join(local_root, k) for k in own
+                      if os.path.exists(os.path.join(local_root, k))), None)
+        if local is None:
+            context.log.info(f"No cloud file for {site} {observation_date}; no baseline summary written")
+        else:
+            summary = cloud_baseline.summarize_file(local, site, observation_date, site_info)
+            if summary is not None:
+                key = cloud_baseline.upload_summary(s3_client, bucket, summary, prefix)
+                context.log.info(f"Cloud baseline summary ({summary['n']} night samples) -> {key}")
+    except Exception as err:
+        context.log.warning(f"Could not write the cloud baseline summary: {err}")
+
+    try:
+        summaries = cloud_baseline.load_summaries(s3_client, bucket, site, observation_date, prefix)
+        base = cloud_baseline.baseline(summaries)
+    except Exception as err:
+        context.log.warning(f"Could not read cloud baseline summaries: {err}")
+        summaries, base = [], None
+    thresh = cloud_baseline.thresholds(base)
+    if base is None:
+        context.log.warning(
+            f"No cloud baseline for {site} {observation_date} ({len(summaries)} of "
+            f"{cloud_baseline.WINDOW_DAYS} summaries found, too few samples); "
+            f"using fixed thresholds {thresh}"
+        )
+    else:
+        context.log.info(
+            f"Cloud baseline for {site} {observation_date}: {base:.1f} C from "
+            f"{len(summaries)} summaries; thresholds {thresh}"
+        )
+    return base, thresh
+
+
 def download_fpi_data(
     context: dg.AssetExecutionContext,
     s3: S3ResourceNCSA,
@@ -670,6 +729,15 @@ def analyze_data(
                     )
                     raise
 
+                if config.use_cloud_baseline:
+                    cloud_base, cloud_thresh = prepare_cloud_thresholds(
+                        context, s3.get_client(), EnvVar("DEST_BUCKET").get_value(),
+                        config.site, observation_date, instr_temp,
+                        prefix=config.cloud_baseline_prefix,
+                    )
+                else:
+                    cloud_base, cloud_thresh = None, list(cloud_baseline.DEFAULT_THRESH)
+
                 present_tags = find_sky_tags(fpi_dir)
                 tags_to_process, missing_lines = plan_sky_tags(present_tags, expected_tags)
                 context.log.info(
@@ -717,6 +785,8 @@ def analyze_data(
                             sky_line_tag=sky_line_tag,
                             fpi_dir=fpi_dir,
                             bw_dir=bw_dir,
+                            cloud_thresh=cloud_thresh,
+                            cloud_baseline=cloud_base,
                             send_to_madrigal=True,
                             send_to_website=True,
                             x300_dir=x300_dir,
@@ -792,6 +862,8 @@ def analyze_data(
                                 sky_line_tag=sky_line_tag,
                                 fpi_dir=fpi_dir,
                                 bw_dir=bw_dir,
+                                cloud_thresh=cloud_thresh,
+                                cloud_baseline=cloud_base,
                                 send_to_madrigal=True,
                                 send_to_website=True,
                                 x300_dir=x300_dir,

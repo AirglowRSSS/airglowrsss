@@ -39,7 +39,7 @@ from dagster import EnvVar
 from dagster_mysql import MySQLResource
 from dagster_ncsa import S3ResourceNCSA
 
-from airglow import FPIprocess, fpiinfo, fpi_names
+from airglow import FPIprocess, fpiinfo, fpi_names, cloud_baseline
 from airglow.exceptions import (
     BadDopplerReferenceError,
     BadLaserError,
@@ -182,12 +182,32 @@ def get_instrument_info(site, year, doy, instr_name, sky_line_tag):
     return site_name, datestr, instrsitedate
 
 
+def cloud_thresholds_for(s3, bucket, site, datestr, logger):
+    """(baseline, [W1, W2]) from the stored cloud baseline summaries (read only);
+    the fixed thresholds when there are too few (see cloud_baseline.py)."""
+    try:
+        base, thresh, n = cloud_baseline.site_baseline(s3.get_client(), bucket, site, datestr)
+    except Exception as e:
+        logger.warning(f"Could not read cloud baseline summaries: {e}")
+        base, thresh, n = None, list(cloud_baseline.DEFAULT_THRESH), 0
+    if base is None:
+        logger.warning(f"No cloud baseline for {site} {datestr} ({n} summaries); using fixed thresholds {thresh}")
+    else:
+        logger.info(f"Cloud baseline for {site} {datestr}: {base:.1f} C ({n} summaries); thresholds {thresh}")
+    return base, thresh
+
+
 def reprocess_one(
     s3, bucket, mysql, results_path, summary_path, madrigal_path,
     site, year, doy, instr_name, tag, reference,
     enable_windfield_estimate, send_to_website, logger,
+    use_cloud_baseline=True,
 ):
     site_name, datestr, instrsitedate = get_instrument_info(site, year, doy, instr_name, tag)
+    if use_cloud_baseline:
+        cloud_base, cloud_thresh = cloud_thresholds_for(s3, bucket, site_name, datestr, logger)
+    else:
+        cloud_base, cloud_thresh = None, list(cloud_baseline.DEFAULT_THRESH)
     logger.info(f"Reprocessing {instrsitedate} from existing npz (tag={tag}, reference={reference})")
 
     with tempfile.TemporaryDirectory() as instr_temp:
@@ -214,6 +234,8 @@ def reprocess_one(
             send_to_website=send_to_website,
             sky_line_tag=tag,
             bw_dir=bw_dir,
+            cloud_thresh=cloud_thresh,
+            cloud_baseline=cloud_base,
             x300_dir=x300_dir,
             results_stub=results_stub,
             madrigal_stub=madrigal_stub,
@@ -301,6 +323,9 @@ def parse_args():
     parser.add_argument("--enable-windfield-estimate", action="store_true", help="Pass enable_windfield_estimate=True to process_instr")
     parser.add_argument("--no-send-to-website", action="store_true", help="Do not update the website database")
     parser.add_argument("-e", "--env", default=".env", help="Path to .env file (default: .env)")
+    parser.add_argument("--fixed-cloud-thresh", action="store_true",
+                        help="Flag clouds with the fixed [-22, -10] thresholds instead of the "
+                             "site's clear-sky baseline +8/+14 (cloud_baseline.py)")
     parser.add_argument("--no-github-issues", action="store_true", help="Do not create/update GitHub issues on error/warning")
     return parser.parse_args()
 
@@ -358,6 +383,7 @@ def main():
                             s3, bucket, mysql, results_path, summary_path, madrigal_path,
                             site, year, doy, instr_name, tag, args.reference,
                             args.enable_windfield_estimate, send_to_website, logger,
+                            use_cloud_baseline=not args.fixed_cloud_thresh,
                         )
                         if warning:
                             report_warning(issue_manager, site, instr_name, year, doy, tag, warning, logger)

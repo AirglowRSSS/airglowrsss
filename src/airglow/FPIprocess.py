@@ -288,6 +288,7 @@ def process_instr(instr_name ,year, doy,
                   mysql:MySQLResource,
                   reference='laser', sky_line_tag='X', use_npz = False,
                   wind_err_thresh=100., temp_err_thresh=100., cloud_thresh = [-22.,-10.],
+                  cloud_baseline=None,
                   send_to_website=False, enable_share=False, send_to_madrigal=False,
                   enable_windfield_estimate=False, notify_the_humans = False,
                   fpi_dir='/home/jmakela/tmp/mango/fpi/', bw_dir='/home/jmakela/tmp/mango/templogs/cloudsensor/',
@@ -321,6 +322,10 @@ def process_instr(instr_name ,year, doy,
                             flag of 2.
         cloud_thresh - [float,float], K. The two cloud sensor readings that indicate
                         partially- and fully-cloudy. This affects the quality flag.
+                        The Dagster pipeline passes the site's clear-sky baseline +8/+14
+                        (see cloud_baseline.py) and falls back to [-22, -10].
+        cloud_baseline - float or None. The clear-sky baseline cloud_thresh came from;
+                        only recorded (with cloud_thresh) in FPI_Results.
         send_to_website - bool. If True, connect to the database at Illinois and update
                           the website. This will only work if run at Illinois.
         enable_share - bool. If True, and if site['share']==True, then save a copy of the npz
@@ -843,6 +848,10 @@ def process_instr(instr_name ,year, doy,
         logfile.write('[FINAL: W%iT%i]\n' % (w_flag,t_flag))
     FPI_Results['wind_quality_flag'] = wind_quality_flag
     FPI_Results['temp_quality_flag'] = temp_quality_flag
+
+    # Record the cloud thresholds used for the quality flags
+    FPI_Results['cloud_thresh'] = [float(cloud_thresh[0]), float(cloud_thresh[1])]
+    FPI_Results['cloud_baseline'] = None if cloud_baseline is None else float(cloud_baseline)
 
     # Save the results
     # this transition is temporal. Deals with cloud filesystem. It will be erased in the future.
