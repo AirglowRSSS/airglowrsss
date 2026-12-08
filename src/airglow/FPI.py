@@ -808,14 +808,14 @@ def ParameterFit(instrument, site, laser_fns, sky_fns, sky_line_tag='X',direc_to
     # Same for sunrise.
     sunrise = obs.next_rising(sun).datetime().replace(tzinfo = pytz.utc)
 
+    corrupt_fns = [] # image files with no 2-D pixel data; reported once below
     lasers = []
     for fn in lasers_all:
         d = ReadIMG(fn)
         dt = local.localize(d.info['LocalTime'])
         if np.ndim(d) != 2:
             logfile.write(datetime.datetime.now().strftime('%m/%d/%Y %H:%M:%S %p: ') + '%s has no 2-D image data (corrupt file). Ignoring this image...\n' % fn )
-            warning_log.add(message='%s has no 2-D image data (corrupt file). Ignoring this image.' % fn,
-                            title='Corrupt image file', label='warning:corrupt_image')
+            corrupt_fns.append(fn)
         elif dt > sunset and dt < sunrise:
             lasers.append(fn)
         else:
@@ -1312,8 +1312,7 @@ def ParameterFit(instrument, site, laser_fns, sky_fns, sky_line_tag='X',direc_to
         moonangle = get_moon_angle(dt, site['Location'][0], site['Location'][1], d.info['azAngle'], d.info['zeAngle'])
         if np.ndim(d) != 2:
             logfile.write(datetime.datetime.now().strftime('%m/%d/%Y %H:%M:%S %p: ') + '%s has no 2-D image data (corrupt file). Ignoring this image...\n' % fn )
-            warning_log.add(message='%s has no 2-D image data (corrupt file). Ignoring this image.' % fn,
-                            title='Corrupt image file', label='warning:corrupt_image')
+            corrupt_fns.append(fn)
         elif not sundown: # Write to log and don't use this image
             logfile.write(datetime.datetime.now().strftime('%m/%d/%Y %H:%M:%S %p: ') + 'Sun up during %s. Ignoring this image...\n' % fn )
         elif uselaser and not (dt > laser_times[0] and dt < laser_times[-1]):
@@ -1323,6 +1322,11 @@ def ParameterFit(instrument, site, laser_fns, sky_fns, sky_line_tag='X',direc_to
             logfile.write(datetime.datetime.now().strftime('%m/%d/%Y %H:%M:%S %p: ') + '%s is looking too close to the moon (%.1f deg). Ignoring this image...\n' % (fn,moonangle))
         else:
             sky.append(fn)
+
+    if corrupt_fns:
+        notify_the_humans = True
+        warning_log.add(message='%i image file(s) had no 2-D image data (corrupt) and were ignored, e.g. %s' % (len(corrupt_fns), corrupt_fns[0]),
+                        title='Corrupt image files', label='warning:corrupt_image')
 
 
     if len(sky) == 0:
