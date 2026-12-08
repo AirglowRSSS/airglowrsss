@@ -31,6 +31,7 @@ import xarray as xr
 
 import airglow.FPI as FPI
 import airglow.fpiinfo as fpiinfo
+from airglow import fpi_names
 
 logger = logging.getLogger(__name__)
 
@@ -102,7 +103,8 @@ def load_fpi_data(
         operating at the same site on the same night.
     cloud_storage : CloudStorage, optional
         If provided, files not found locally are downloaded from cloud
-        storage using the key ``results/{year}/{instr}_{site}_{date}_{em}.npz``.
+        storage using the key ``results/{year}/{instr}_{site}_{date}_{em}.npz``
+        (or the legacy unsuffixed red name).
     local_dir : str, optional
         Directory to search for local ``.npz`` files before attempting a
         cloud download.  Files are matched by basename (flat) or by the
@@ -197,30 +199,39 @@ def load_fpi_data(
 
         yyyymmdd  = night.strftime('%Y%m%d')
         year_str  = night.strftime('%Y')
-        basename  = f"{instr}_{site}_{yyyymmdd}_{emission_tag}.npz"
-        cloud_key = f"results/{year_str}/{basename}"
+        # Current name first, then legacy names (unsuffixed red, '_g'; see fpi_names)
+        line_tag  = 'XR' if emission_tag == 'xr' else 'XG'
+        basenames = [f"{instr}_{site}_{yyyymmdd}{sfx}.npz"
+                     for sfx in fpi_names.npz_suffix_candidates(line_tag)]
+        cloud_key = f"results/{year_str}/{basenames[0]}"
 
         # ── Locate file: local first, then cloud download ──────────────────
         local_path = None
         temp_file  = None
 
         if local_dir is not None:
-            # Try flat layout (all files in one directory)
-            flat = os.path.join(local_dir, basename)
-            # Try year-subdirectory layout
-            deep = os.path.join(local_dir, year_str, basename)
-            if os.path.exists(flat):
-                local_path = flat
-            elif os.path.exists(deep):
-                local_path = deep
+            for basename in basenames:
+                # Try flat layout (all files in one directory)
+                flat = os.path.join(local_dir, basename)
+                # Try year-subdirectory layout
+                deep = os.path.join(local_dir, year_str, basename)
+                if os.path.exists(flat):
+                    local_path = flat
+                elif os.path.exists(deep):
+                    local_path = deep
+                if local_path is not None:
+                    break
 
         if local_path is None and cloud_storage is not None:
             tmp = tempfile.NamedTemporaryFile(suffix='.npz', delete=False)
             tmp.close()
             temp_file = tmp.name
-            if cloud_storage.download_file(cloud_key, temp_file):
-                local_path = temp_file
-            else:
+            for basename in basenames:
+                cloud_key = f"results/{year_str}/{basename}"
+                if cloud_storage.download_file(cloud_key, temp_file):
+                    local_path = temp_file
+                    break
+            if local_path is None:
                 if verbose:
                     logger.info(
                         "Could not download %s; skipping.", cloud_key

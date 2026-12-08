@@ -26,12 +26,10 @@ import shutil
 from airglow.warning_log import WarningLog
 from os.path import basename
 
-# Sky line tags that denote the red (630.0 nm) line. 'X' predates filter wheels.
-RED_LINE_TAGS = ('X', 'XR')
-# Sky line tags that denote the green (557.7 nm) line ('G' was used at uao in mid-2021).
-GREEN_LINE_TAGS = ('XG', 'G')
-# All sky-image tags; other tags in filenames (L laser, B bias, D dark, ...) are not sky images.
-SKY_LINE_TAGS = RED_LINE_TAGS + GREEN_LINE_TAGS
+# Sky line tags by line, and the results file names they map to. Other tags in
+# image filenames (L laser, B bias, D dark, ...) are not sky images.
+from airglow import fpi_names
+from airglow.fpi_names import RED_LINE_TAGS, GREEN_LINE_TAGS, SKY_LINE_TAGS
 
 # For quick testing of these modules, force a reload
 #reload(FPIDisplay)
@@ -390,9 +388,9 @@ def process_instr(instr_name ,year, doy,
     datestr = nominal_dt.strftime('%Y%m%d')
     instrsitedate = instr_name + '_' + site_name + '_' + datestr
 
-    #Check sky line source (X or XG)
-    if not (sky_line_tag=='X'):
-        instrsitedate=instrsitedate+"_%s"%sky_line_tag.lower()
+    # File names carry the line suffix (_xr/_xg; see fpi_names)
+    line_suffix = fpi_names.line_suffix(sky_line_tag)
+    instrsitedate = instrsitedate + line_suffix
 
     # Construct the directories to the relevant data products
     data_stub      = fpi_dir + instr_name + '/' + site_name + '/'
@@ -491,14 +489,20 @@ def process_instr(instr_name ,year, doy,
 
     npzname = results_stub + instrsitedate + '.npz' # the name of the npz file to save to
     Diagnostic_Fig = plt.figure(dpi=300, figsize=(10,7.5)) # Figure for diagnostics to be drawn to
-    if use_npz: # Load previously-analyzed results
-        npzfile = np.load(npzname,allow_pickle=True)
+    if use_npz: # Load previously-analyzed results, under its current or a legacy name
+        npzload = npzname
+        for _suffix in fpi_names.npz_suffix_candidates(sky_line_tag):
+            _candidate = results_stub + instr_name + '_' + site_name + '_' + datestr + _suffix + '.npz'
+            if os.path.exists(_candidate):
+                npzload = _candidate
+                break
+        npzfile = np.load(npzload,allow_pickle=True)
         FPI_Results = npzfile['FPI_Results']
         FPI_Results = FPI_Results.reshape(-1)[0]
         del npzfile.f # http://stackoverflow.com/questions/9244397/memory-overflow-when-using-numpy-load-in-a-loop
         npzfile.close()
         logfile.write(datetime.datetime.now().strftime('%m/%d/%Y %H:%M:%S %p: ') + \
-                'Laser and sky image skipped. Loaded npz file: %s\n' % npzname.split('/')[-1])
+                'Laser and sky image skipped. Loaded npz file: %s\n' % npzload.split('/')[-1])
         if reference is None:
             reference=FPI_Results['reference']
             logfile.write(datetime.datetime.now().strftime('%m/%d/%Y %H:%M:%S %p: ') + \
@@ -928,10 +932,10 @@ def process_instr(instr_name ,year, doy,
             Diagnostic_Fig.tight_layout()
 
         #Adding diagnostics from other line sources if they exists (only one for now)
-        if sky_line_tag=='X':
+        if not line_suffix:
             _npzpath=results_stub + instrsitedate+'*.npz'
         else:
-            _npzpath=results_stub + instrsitedate.replace("_%s"%(sky_line_tag.lower()),"*") + '.npz'
+            _npzpath=results_stub + instrsitedate.replace(line_suffix,"*") + '.npz'
         _npzpath=glob.glob(_npzpath)#look for all existing npz
         _npzpath=[p for p in _npzpath if p not in npzname]#removed npz already displayed on this run
         if len(_npzpath)==1:
@@ -1003,7 +1007,7 @@ def process_instr(instr_name ,year, doy,
               instrument['sql_winds_id'], ]
 
     if 'G' in sky_line_tag:
-        summary_fns[0] = summary_fns[0].replace("_%s"%sky_line_tag.lower(),'')
+        summary_fns[0] = summary_fns[0].replace(line_suffix,'')
         db_ids[1] = instrument['sql_gl_temperatures_id']
         db_ids[2] = instrument['sql_gl_winds_id']
 
@@ -1963,9 +1967,9 @@ def load_level0(instr_name, year, doy, sky_line_tag='X', fpi_results_dir =  '/rd
         raise IOError('File Not Found for %s_%s_%03i' % (instr_name, year, doy))
     datestr = process_dn.strftime('%Y%m%d')
     instrsitedate = instr_name + '_' + site_name + '_' + datestr
-    if not (sky_line_tag=='X'):
-        instrsitedate=instrsitedate+'_%s'%sky_line_tag.lower()
-    npzfn = fpi_results_dir + instrsitedate + '.npz'
+    candidates = [fpi_results_dir + instrsitedate + s + '.npz'
+                  for s in fpi_names.npz_suffix_candidates(sky_line_tag)]
+    npzfn = next((c for c in candidates if os.path.exists(c)), candidates[0])
     npzfile = np.load(npzfn,allow_pickle=True)
 
     # Rearrange so it actually looks like a dictionary

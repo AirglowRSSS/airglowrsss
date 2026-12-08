@@ -39,7 +39,7 @@ from dagster import EnvVar
 from dagster_mysql import MySQLResource
 from dagster_ncsa import S3ResourceNCSA
 
-from airglow import FPIprocess, fpiinfo
+from airglow import FPIprocess, fpiinfo, fpi_names
 from airglow.exceptions import (
     BadDopplerReferenceError,
     BadLaserError,
@@ -107,17 +107,6 @@ def _download_preserving_path(s3_client, bucket, keys, target_dir, logger):
     return created
 
 
-def _download_flat(s3_client, bucket, keys, target_dir, logger):
-    """Downloads S3 keys into target_dir using only the key's basename."""
-    created = []
-    for key in keys:
-        local_path = os.path.join(target_dir, os.path.basename(key))
-        logger.info(f"Downloading s3://{bucket}/{key} -> {local_path}")
-        s3_client.download_file(Bucket=bucket, Key=key, Filename=local_path)
-        created.append(local_path)
-    return created
-
-
 def download_cloud_sensor_data(s3, bucket, site, datestr, instr_temp, logger):
     """Downloads the Boltwood cloud-sensor logs the night of datestr needs
     (see analysis_asset.cloud_night_keys), skipping any that do not exist."""
@@ -134,16 +123,36 @@ def download_cloud_sensor_data(s3, bucket, site, datestr, instr_temp, logger):
     return created
 
 
-def download_existing_npz_and_log(s3, bucket, results_path, year, instrsitedate, results_stub, logger):
-    """Downloads the previously-saved .npz/.log for this instrument/site/date/tag."""
-    prefix = f"{results_path}/{year}/{instrsitedate}"
-    keys = _list_s3_prefix(s3.get_client(), bucket, prefix)
-    if not any(k.endswith(".npz") for k in keys):
-        raise FileNotFoundError(
-            f"No existing .npz found at s3://{bucket}/{prefix}.npz -- "
-            "use_npz reprocessing requires a previously-processed npz file."
-        )
-    return _download_flat(s3.get_client(), bucket, keys, results_stub, logger)
+def download_existing_npz_and_log(s3, bucket, results_path, year, base, tag, results_stub, logger):
+    """Downloads the previously-saved .npz/.log for this instrument/site/date/tag.
+
+    The npz may carry the current line suffix or a legacy one (unsuffixed red,
+    '_g'; see fpi_names). It and its log are saved locally under the current
+    name, which process_instr(use_npz=True) loads and appends to.
+    """
+    s3_client = s3.get_client()
+    prefix = f"{results_path}/{year}/{base}"
+    keys = set(_list_s3_prefix(s3_client, bucket, prefix))
+    current = base + fpi_names.line_suffix(tag)
+    for suffix in fpi_names.npz_suffix_candidates(tag):
+        npz_key = f"{prefix}{suffix}.npz"
+        if npz_key not in keys:
+            continue
+        created = []
+        for ext in (".npz", ".log"):
+            key = f"{prefix}{suffix}{ext}"
+            if key not in keys:
+                continue
+            local_path = os.path.join(results_stub, current + ext)
+            logger.info(f"Downloading s3://{bucket}/{key} -> {local_path}")
+            s3_client.download_file(Bucket=bucket, Key=key, Filename=local_path)
+            created.append(local_path)
+        return created
+    raise FileNotFoundError(
+        f"No existing .npz found at s3://{bucket}/{prefix}"
+        f"{{{','.join(fpi_names.npz_suffix_candidates(tag))}}}.npz -- "
+        "use_npz reprocessing requires a previously-processed npz file."
+    )
 
 
 def upload_directory(s3, bucket, local_dir, object_prefix, logger):
@@ -169,9 +178,7 @@ def get_instrument_info(site, year, doy, instr_name, sky_line_tag):
     nominal_dt = datetime(year, 1, 1) + timedelta(days=doy - 1)
     site_name = fpiinfo.get_site_of(instr_name, nominal_dt)
     datestr = nominal_dt.strftime("%Y%m%d")
-    instrsitedate = f"{instr_name}_{site_name}_{datestr}"
-    if sky_line_tag != "X":
-        instrsitedate += f"_{sky_line_tag.lower()}"
+    instrsitedate = fpi_names.instrsitedate(instr_name, site_name, datestr, sky_line_tag)
     return site_name, datestr, instrsitedate
 
 
@@ -195,7 +202,8 @@ def reprocess_one(
         # NOTE: no raw fpi/ laser or sky images are downloaded here -- use_npz=True
         # skips FPI.ParameterFit entirely and loads FPI_Results from the npz below.
         download_cloud_sensor_data(s3, bucket, site, datestr, instr_temp, logger)
-        download_existing_npz_and_log(s3, bucket, results_path, year, instrsitedate, results_stub, logger)
+        download_existing_npz_and_log(s3, bucket, results_path, year,
+                                      f"{instr_name}_{site_name}_{datestr}", tag, results_stub, logger)
 
         warning = FPIprocess.process_instr(
             instr_name, year, doy,

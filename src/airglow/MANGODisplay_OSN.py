@@ -17,6 +17,7 @@ import calendar
 import pytz
 import airglow.plotmangodasi as pmd
 import airglow.fpiinfo as fpiinfo
+from airglow import fpi_names
 from os.path import exists
 import shutil
 import matplotlib.pyplot as plt
@@ -179,35 +180,21 @@ def download_fpi_data(cloud_storage, config, site, date, sky_line_tag, fpi_dir):
     
     # Create the filename and file path
     fpi_datestr = date.strftime('%Y%m%d')
-    fpi_filename = f"{instr_name}_{site}_{fpi_datestr}_{sky_line_tag.lower()}.npz"
-    print(f"download_fpi: {fpi_filename}")
-    
-    # Handle the case for older files that might not have the tag
-    cloud_key = f"{config.aws_results_prefix}{date.strftime('%Y')}/{fpi_filename}"
-    local_fpi_path = os.path.join(fpi_dir, fpi_filename)
-    
-    # Create directory if it doesn't exist
-    os.makedirs(os.path.dirname(local_fpi_path), exist_ok=True)
-    
-    # Download the file
-    if cloud_storage.download_file(cloud_key, local_fpi_path):
-        logger.info(f"Downloaded FPI file: {fpi_filename}")
-        created_files.append(local_fpi_path)
+    os.makedirs(fpi_dir, exist_ok=True)
+
+    # Current name first, then legacy names (e.g. unsuffixed red; see fpi_names)
+    for suffix in fpi_names.npz_suffix_candidates(sky_line_tag.upper()):
+        fpi_filename = f"{instr_name}_{site}_{fpi_datestr}{suffix}.npz"
+        print(f"download_fpi: {fpi_filename}")
+        cloud_key = f"{config.aws_results_prefix}{date.strftime('%Y')}/{fpi_filename}"
+        local_fpi_path = os.path.join(fpi_dir, fpi_filename)
+        if cloud_storage.download_file(cloud_key, local_fpi_path):
+            logger.info(f"Downloaded FPI file: {fpi_filename}")
+            created_files.append(local_fpi_path)
+            break
     else:
-        # Try without the tag for older files
-        if sky_line_tag == 'XR':
-            fpi_filename = f"{instr_name}_{site}_{fpi_datestr}.npz"
-            cloud_key = f"{config.aws_results_prefix}{fpi_filename}"
-            local_fpi_path = os.path.join(fpi_dir, fpi_filename)
-            
-            if cloud_storage.download_file(cloud_key, local_fpi_path):
-                logger.info(f"Downloaded FPI file (without tag): {fpi_filename}")
-                created_files.append(local_fpi_path)
-            else:
-                logger.warning(f"Failed to download FPI file for {site} on {fpi_datestr}")
-        else:
-            logger.warning(f"Failed to download FPI file for {site} on {fpi_datestr}")
-    
+        logger.warning(f"Failed to download FPI file for {site} on {fpi_datestr}")
+
     return created_files, local_fpi_path
 
 
@@ -408,11 +395,11 @@ def MakeSummaryMovies(system_parameters, analysis_parameters, cloud_storage, con
     FPI_walpha = {}
 
     for fpi in analysis_parameters['sites_fpi']:
-        fname = os.path.join(fpi_dir, f"{fpiinfo.get_instr_at(fpi, fpi_dt)[0]}_{fpi}_{fpi_dt.strftime('%Y%m%d')}_{sky_line_tag.lower()}.npz")
+        # Current name first, then legacy names (e.g. unsuffixed red; see fpi_names)
+        candidates = [os.path.join(fpi_dir, f"{fpiinfo.get_instr_at(fpi, fpi_dt)[0]}_{fpi}_{fpi_dt.strftime('%Y%m%d')}{sfx}.npz")
+                      for sfx in fpi_names.npz_suffix_candidates(sky_line_tag.upper())]
+        fname = next((c for c in candidates if exists(c)), candidates[0])
         print(fname)
-        if (not exists(fname)) and (sky_line_tag == 'XR'):
-            # Some of the older npz files for redline don't have a tag
-            fname = os.path.join(fpi_dir, f"{fpiinfo.get_instr_at(fpi, fpi_dt)[0]}_{fpi}_{fpi_dt.strftime('%Y%m%d')}.npz")
 
         if exists(fname):
             FPI_ut[fpi], FPI_wind[fpi], FPI_error[fpi], FPI_cloud[fpi], FPI_wq[fpi] = read_FPI(fname)

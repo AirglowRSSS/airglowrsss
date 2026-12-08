@@ -23,6 +23,7 @@ import datetime
 
 import airglow.FPI as FPI
 import airglow.fpiinfo as fpiinfo
+from airglow import fpi_names
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -881,14 +882,12 @@ def DataSummary(files, times=None,
                 npzfile.close()
 
                 # Capture site name and emission type from first successful file.
-                # Emission is inferred from the filename suffix (_xr → RL, _xg → GL).
+                # Emission is inferred from the filename suffix (_xr or legacy
+                # unsuffixed → RL, _xg → GL; see fpi_names).
                 if site_name is None:
                     site_name = site.get('Abbreviation', '').upper()
-                    stem = os.path.splitext(os.path.basename(f))[0].lower()
-                    if stem.endswith('_xr'):
-                        emission = 'RL'
-                    elif stem.endswith('_xg'):
-                        emission = 'GL'
+                    emission = {'red': 'RL', 'green': 'GL'}.get(
+                        fpi_names.line_of_basename(os.path.basename(f)))
 
                 # Identify which date column this file belongs to
                 sky_times   = FPI_Results['sky_times']

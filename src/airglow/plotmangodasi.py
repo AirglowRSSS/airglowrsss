@@ -16,6 +16,7 @@ import airglow.ASI as ASI
 import gc
 import matplotlib
 import airglow.fpiinfo as fpiinfo
+from airglow import fpi_names
 
 def changeHistogram(data1,nbins=12):
     ind=~np.isnan(data1)
@@ -343,15 +344,22 @@ def getHorizontalDataFromNPZfile(f, sky_line_tag='X', chosenReference=None):
 
     return DATA
 
+def _npz_paths(pattern, sky_line_tag):
+    '''Files matching pattern + line suffix + '.npz', trying the current and
+    legacy suffixes (fpi_names) and keeping one file per night and instrument.'''
+    found = {}
+    for sfx in fpi_names.npz_suffix_candidates(sky_line_tag or 'X'):
+        for f in sorted(glob(pattern + sfx + '.npz')):
+            found.setdefault(f[:len(f) - len(sfx) - 4], f)
+    return list(found.values())
+
 def readHorizontalNPZdata(d0,dn,pathID,sky_line_tag='X',**fpikwargs):
     DATA=None
-    path=__REPOSITORY_FPI__+"/%s*%s.npz" % (pathID, d0.strftime('%Y%m%d'))
+    path=__REPOSITORY_FPI__+"/%s*%s" % (pathID, d0.strftime('%Y%m%d'))
 #    print path
-    if (sky_line_tag is not None) and (sky_line_tag !='X'):
-        path=path[:-4]+"_%s"%(sky_line_tag.lower())+".npz"
     for dt in date_range(d0,dn).to_pydatetime():
         fmt=dt.strftime(path)
-        paths=glob(fmt)
+        paths=_npz_paths(fmt, sky_line_tag)
         for f in paths:
 
             try:
@@ -370,13 +378,11 @@ def readHorizontalNPZdata(d0,dn,pathID,sky_line_tag='X',**fpikwargs):
 
 def readHorizontalSiteNPZdata(d0,dn,site,sky_line_tag='X',**fpikwargs):
     DATA=None
-    path=__REPOSITORY_FPI__+"/*%s*%s.npz" % (site, d0.strftime('%Y%m%d'))
+    path=__REPOSITORY_FPI__+"/*%s*%s" % (site, d0.strftime('%Y%m%d'))
 #    print path
-    if (sky_line_tag is not None) and (sky_line_tag !='X'):
-        path=path[:-4]+"_%s"%(sky_line_tag.lower())+".npz"
     for dt in date_range(d0,dn).to_pydatetime():
         fmt=dt.strftime(path)
-        paths=glob(fmt)
+        paths=_npz_paths(fmt, sky_line_tag)
         for f in paths:
 
             try:

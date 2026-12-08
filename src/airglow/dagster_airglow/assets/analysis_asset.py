@@ -14,7 +14,7 @@ from dagster_mysql import MySQLResource
 from dagster_ncsa import S3ResourceNCSA
 
 # Local imports
-from airglow import FPIprocess, fpiinfo
+from airglow import FPIprocess, fpiinfo, fpi_names
 from airglow.exceptions import NoSkyImagesError, BadLaserError
 from airglow.GitHubIssueHandler import SiteIssueManager, IssueType
 from airglow.github_config import github_config
@@ -485,22 +485,14 @@ def _image_tag(filename: str) -> Optional[str]:
 
 def find_sky_tags(fpi_dir: str) -> list[str]:
     """Sky-line tags of the images downloaded under *fpi_dir*, in
-    FPIprocess.SKY_LINE_TAGS order."""
+    fpi_names.SKY_LINE_TAGS order."""
     found = set()
     for _, _, files in os.walk(fpi_dir):
         for f in files:
             tag = _image_tag(f)
-            if tag in FPIprocess.SKY_LINE_TAGS:
+            if tag in fpi_names.SKY_LINE_TAGS:
                 found.add(tag)
-    return [t for t in FPIprocess.SKY_LINE_TAGS if t in found]
-
-
-def _line_of(tag: str) -> Optional[str]:
-    if tag in FPIprocess.RED_LINE_TAGS:
-        return "red"
-    if tag in FPIprocess.GREEN_LINE_TAGS:
-        return "green"
-    return None
+    return [t for t in fpi_names.SKY_LINE_TAGS if t in found]
 
 
 def plan_sky_tags(present_tags: list[str], expected_tags: list[str]) -> tuple[list[str], list[str]]:
@@ -511,17 +503,15 @@ def plan_sky_tags(present_tags: list[str], expected_tags: list[str]) -> tuple[li
     used at uao in 2021). expected_tags is used only to report a line (red or
     green) that was expected but has no images.
     """
-    present_lines = {_line_of(t) for t in present_tags}
-    expected_lines = {_line_of(t) for t in expected_tags} - {None}
+    present_lines = {fpi_names.line_of(t) for t in present_tags}
+    expected_lines = {fpi_names.line_of(t) for t in expected_tags} - {None}
     missing = sorted(expected_lines - present_lines)
     return list(present_tags), missing
 
 
 def tagged_instrsitedate(instrsitedate: str, sky_line_tag: str) -> str:
-    """Base name process_instr uses for a tag's npz/log (no suffix for 'X')."""
-    if sky_line_tag == "X":
-        return instrsitedate
-    return f"{instrsitedate}_{sky_line_tag.lower()}"
+    """Base name process_instr uses for a tag's npz/log (see fpi_names.line_suffix)."""
+    return instrsitedate + fpi_names.line_suffix(sky_line_tag)
 
 
 def failed_logs_prefix(results_path: str, year) -> str:
