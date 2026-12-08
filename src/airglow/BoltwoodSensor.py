@@ -44,10 +44,15 @@ def SkyAlertLog_formatE(file, tz):
 #        print(words)
 #        if len(words) != 11:
 #            return np.nan, np.nan, np.nan
-        dt=datetime.strptime(words[0].replace('\x00','')+"-"+words[1],"%Y-%m-%d-%H:%M:%S")
-        dt = local.localize(dt)
-        SkyTemp=float(words[4])
-        AmbientTemp=float(words[3])
+        # A malformed line (e.g. a corrupted timestamp) becomes a NaN row, which
+        # ReadTempLog drops, instead of discarding the whole file.
+        try:
+            dt=datetime.strptime(words[0].replace('\x00','')+"-"+words[1],"%Y-%m-%d-%H:%M:%S")
+            dt = local.localize(dt)
+            SkyTemp=float(words[4])
+            AmbientTemp=float(words[3])
+        except (ValueError, IndexError):
+            return [np.nan, np.nan, np.nan]
 ##        C_or_F = words[3] # 'C' or 'F'
 ##        assert C_or_F in ['C','F'], "Units not recognized: '%s' should be 'C' or 'F'" % C_or_F
 ##        if C_or_F == 'F':

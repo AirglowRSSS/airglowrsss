@@ -255,8 +255,11 @@ def ReadIMG(fname):
                    'XBinning': 2, ### JJM NEED TO CHANGE!
                    'YBinning': 2,
                    'CCDTemperature': temp['image'].attrs['CCDTemperature'],
-                   'Pressure': temp['image'].attrs['Pressure (Pa)'],
-                   'OutsideTemperature': temp['image'].attrs['OutsideTemperature (C)'],
+                   # Early HDF5 files (minime05, Nov-Dec 2022) use the names without units.
+                   'Pressure': temp['image'].attrs['Pressure (Pa)'] if 'Pressure (Pa)' in temp['image'].attrs
+                               else temp['image'].attrs['Pressure'],
+                   'OutsideTemperature': temp['image'].attrs['OutsideTemperature (C)'] if 'OutsideTemperature (C)' in temp['image'].attrs
+                                         else temp['image'].attrs['OutsideTemperature'],
                    'LocalTime': datetime.datetime.strptime(temp['image'].attrs['LocalTime'],'%Y-%m-%d %H:%M:%S.%f'),}
 
     else:
@@ -809,7 +812,11 @@ def ParameterFit(instrument, site, laser_fns, sky_fns, sky_line_tag='X',direc_to
     for fn in lasers_all:
         d = ReadIMG(fn)
         dt = local.localize(d.info['LocalTime'])
-        if dt > sunset and dt < sunrise:
+        if np.ndim(d) != 2:
+            logfile.write(datetime.datetime.now().strftime('%m/%d/%Y %H:%M:%S %p: ') + '%s has no 2-D image data (corrupt file). Ignoring this image...\n' % fn )
+            warning_log.add(message='%s has no 2-D image data (corrupt file). Ignoring this image.' % fn,
+                            title='Corrupt image file', label='warning:corrupt_image')
+        elif dt > sunset and dt < sunrise:
             lasers.append(fn)
         else:
             logfile.write(datetime.datetime.now().strftime('%m/%d/%Y %H:%M:%S %p: ') + 'Sun up during %s. Ignoring this image...\n' % fn )
@@ -1303,7 +1310,11 @@ def ParameterFit(instrument, site, laser_fns, sky_fns, sky_line_tag='X',direc_to
         dt = local.localize(d.info['LocalTime'])
         sundown = dt > sunset and dt < sunrise
         moonangle = get_moon_angle(dt, site['Location'][0], site['Location'][1], d.info['azAngle'], d.info['zeAngle'])
-        if not sundown: # Write to log and don't use this image
+        if np.ndim(d) != 2:
+            logfile.write(datetime.datetime.now().strftime('%m/%d/%Y %H:%M:%S %p: ') + '%s has no 2-D image data (corrupt file). Ignoring this image...\n' % fn )
+            warning_log.add(message='%s has no 2-D image data (corrupt file). Ignoring this image.' % fn,
+                            title='Corrupt image file', label='warning:corrupt_image')
+        elif not sundown: # Write to log and don't use this image
             logfile.write(datetime.datetime.now().strftime('%m/%d/%Y %H:%M:%S %p: ') + 'Sun up during %s. Ignoring this image...\n' % fn )
         elif uselaser and not (dt > laser_times[0] and dt < laser_times[-1]):
             # Write to log and don't use this image
@@ -2410,6 +2421,8 @@ def DopplerReference(FPI_Results, reference='zenith', statistic='mode'):
                                 mnz = min(rawzenith)
                             N = int((mxz-mnz)/res)
                             if N > 1e6: # This is probably a low quality day. Try median instead of mode
+                                return DopplerReference(FPI_Results, reference=reference, statistic='median')
+                            if N < 2: # Zenith samples (nearly) identical: no grid to search. Use median.
                                 return DopplerReference(FPI_Results, reference=reference, statistic='median')
                             dtest = np.linspace(mnz, mxz, N)
                             cost = np.zeros(N)
