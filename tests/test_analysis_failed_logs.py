@@ -105,6 +105,7 @@ def _run(outcomes):
                                     "minime05_uao_20260407", ["XR", "XG"])), \
          patch.object(aa.FPIprocess, "process_instr",
                       side_effect=_fake_process_instr(outcomes)), \
+         patch.object(aa, "find_sky_tags", return_value=["XR", "XG"]), \
          patch.object(aa, "DagsterErrorHandler"):
         result = aa.analyze_data(_mock_context(), config, s3, MagicMock())
     deleted = [c.kwargs["Key"] for c in s3.get_client.return_value.delete_object.call_args_list]

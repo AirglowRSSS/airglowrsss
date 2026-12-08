@@ -1,5 +1,6 @@
 # Standard library imports
 import os
+import re
 import tempfile
 import traceback
 from datetime import datetime, timedelta
@@ -470,6 +471,52 @@ def upload_results(
     return uploaded_files
 
 
+def _image_tag(filename: str) -> Optional[str]:
+    """Tag of an FPI image filename: 'UAO_XR_20221129_121336.hdf5' -> 'XR',
+    'UAO_X_20091103_210000_001.img' -> 'X', legacy 'X20091103001.img' -> 'X'."""
+    name = os.path.basename(filename)
+    if not name.endswith((".img", ".hdf5")):
+        return None
+    if "_" in name:
+        return name.split("_")[1]
+    match = re.match(r"([A-Z]+)\d", name)
+    return match.group(1) if match else None
+
+
+def find_sky_tags(fpi_dir: str) -> list[str]:
+    """Sky-line tags of the images downloaded under *fpi_dir*, in
+    FPIprocess.SKY_LINE_TAGS order."""
+    found = set()
+    for _, _, files in os.walk(fpi_dir):
+        for f in files:
+            tag = _image_tag(f)
+            if tag in FPIprocess.SKY_LINE_TAGS:
+                found.add(tag)
+    return [t for t in FPIprocess.SKY_LINE_TAGS if t in found]
+
+
+def _line_of(tag: str) -> Optional[str]:
+    if tag in FPIprocess.RED_LINE_TAGS:
+        return "red"
+    if tag in FPIprocess.GREEN_LINE_TAGS:
+        return "green"
+    return None
+
+
+def plan_sky_tags(present_tags: list[str], expected_tags: list[str]) -> tuple[list[str], list[str]]:
+    """Return (tags to process, expected lines with no images).
+
+    Every sky tag present in the data is processed, whatever fpiinfo expects:
+    tags changed over time (DASI red was 'X' until mid-2023, then 'XR'; 'G' was
+    used at uao in 2021). expected_tags is used only to report a line (red or
+    green) that was expected but has no images.
+    """
+    present_lines = {_line_of(t) for t in present_tags}
+    expected_lines = {_line_of(t) for t in expected_tags} - {None}
+    missing = sorted(expected_lines - present_lines)
+    return list(present_tags), missing
+
+
 def tagged_instrsitedate(instrsitedate: str, sky_line_tag: str) -> str:
     """Base name process_instr uses for a tag's npz/log (no suffix for 'X')."""
     if sky_line_tag == "X":
@@ -633,7 +680,25 @@ def analyze_data(
                     )
                     raise
 
-                for sky_line_tag in expected_tags:
+                present_tags = find_sky_tags(fpi_dir)
+                tags_to_process, missing_lines = plan_sky_tags(present_tags, expected_tags)
+                context.log.info(
+                    f"Sky tags in data: {present_tags}; processing {tags_to_process}"
+                )
+                for line in missing_lines:
+                    processing_stats["warnings"] += 1
+                    warning_message = (
+                        f"No {line}-line sky images found for {instr_name} on {datestr} "
+                        f"(expected tags {expected_tags}, found {present_tags})"
+                    )
+                    context.log.warning(warning_message)
+                    error_handler._handle_warning(
+                        warning_message=warning_message,
+                        metadata={"instrument": instr_name, "datestr": datestr,
+                                  "expected_tags": expected_tags, "present_tags": present_tags},
+                    )
+
+                for sky_line_tag in tags_to_process:
                     processing_stats["total_processed"] += 1
                     processing_stats["sky_line_tags_processed"].append(sky_line_tag)
 

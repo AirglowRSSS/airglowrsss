@@ -28,6 +28,10 @@ from os.path import basename
 
 # Sky line tags that denote the red (630.0 nm) line. 'X' predates filter wheels.
 RED_LINE_TAGS = ('X', 'XR')
+# Sky line tags that denote the green (557.7 nm) line ('G' was used at uao in mid-2021).
+GREEN_LINE_TAGS = ('XG', 'G')
+# All sky-image tags; other tags in filenames (L laser, B bias, D dark, ...) are not sky images.
+SKY_LINE_TAGS = RED_LINE_TAGS + GREEN_LINE_TAGS
 
 # For quick testing of these modules, force a reload
 #reload(FPIDisplay)
