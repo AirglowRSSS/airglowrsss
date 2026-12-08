@@ -822,6 +822,11 @@ def process_instr(instr_name ,year, doy,
             t_flag = 2
             w_flag = 2
             logfile.write('[sigma_T large: W2T2] ')
+        if FPI_Results.get('doppler_zero_status') == 'failed':
+            # No Doppler reference could be established, so the winds are NaN.
+            # Temperatures do not depend on it, so the T flag is left alone.
+            w_flag = 2
+            logfile.write('[no Doppler ref: W2] ')
         # A manual override can increase the calculated flag, but not decrease
         t_flag = max(t_flag,t_flag_manual)
         w_flag = max(w_flag,w_flag_manual)

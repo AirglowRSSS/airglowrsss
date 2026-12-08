@@ -1161,19 +1161,25 @@ def PlotDay(f, full_clear=-30, full_cloud=-20,
     # No good data, just use all ind
         ind = np.array([True for i in range(len(w))]) # There has to be a clearer way to do this...
 
-    if len(ind) == 0:
-       raise Exception('%s: No Zenith look directions' % f)
+    if len(ind) == 0 and FPI_Results.get('doppler_zero_status') == 'failed':
+        # No Doppler reference could be established, so all winds are NaN and there is
+        # no vertical wind to remove. Still plot the temperatures.
+        w = np.zeros(len(FPI_Results['sky_times']))
+        sigma_w = np.zeros(len(FPI_Results['sky_times']))
+    else:
+        if len(ind) == 0:
+           raise Exception('%s: No Zenith look directions' % f)
 
-    # Interpolate
-    w2 = interpolate.interp1d(dt[ind],w[ind],bounds_error=False,fill_value=0.0)
-    sigma_w2 = interpolate.interp1d(dt[ind],sigma_w[ind],bounds_error=False,fill_value=0.0)
-    dt = []
+        # Interpolate
+        w2 = interpolate.interp1d(dt[ind],w[ind],bounds_error=False,fill_value=0.0)
+        sigma_w2 = interpolate.interp1d(dt[ind],sigma_w[ind],bounds_error=False,fill_value=0.0)
+        dt = []
 
-    for x in FPI_Results['sky_times']:
-        diff = (x - FPI_Results['sky_times'][0])
-        dt.append(diff.seconds+diff.days*86400.)
-    w = w2(dt)
-    sigma_w = sigma_w2(dt)
+        for x in FPI_Results['sky_times']:
+            diff = (x - FPI_Results['sky_times'][0])
+            dt.append(diff.seconds+diff.days*86400.)
+        w = w2(dt)
+        sigma_w = sigma_w2(dt)
 
     # Check if specific directions are requested
     if directions is None:

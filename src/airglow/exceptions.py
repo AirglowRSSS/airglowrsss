@@ -17,8 +17,14 @@ class InstrumentProcessingError(ProcessingError):
     pass
 
 class BadDopplerReferenceError(ProcessingError):
-    """Raised when a Doppler reference cannot be established"""
-    pass
+    """Raised when a Doppler reference cannot be established.
+
+    reason: machine-readable cause, one of 'no_zenith', 'no_trustworthy_zenith',
+    'single_zenith' (or None).
+    """
+    def __init__(self, message='', reason=None):
+        super().__init__(message)
+        self.reason = reason
 
 class NoSkyImagesError(ProcessingError):
     """Raised when no sky images are found for a given sky line tag"""

@@ -1907,10 +1907,27 @@ def ParameterFit(instrument, site, laser_fns, sky_fns, sky_line_tag='X',direc_to
                     'sky_annuli':sky_annuli,\
                     }
 
-    # Apply Doppler reference
-    dref,drefe = DopplerReference(FPI_Results, reference=reference)
-    FPI_Results['LOSwind'] = FPI_Results['LOSwind'] - dref
-    FPI_Results['doppler_reference'] = dref
+    # Apply Doppler reference. If it cannot be established, keep the night: the
+    # temperatures and brightnesses do not depend on it. Winds are set to NaN and the
+    # reason is recorded (process_instr flags them W2).
+    try:
+        dref,drefe = DopplerReference(FPI_Results, reference=reference)
+        FPI_Results['LOSwind'] = FPI_Results['LOSwind'] - dref
+        FPI_Results['doppler_reference'] = dref
+        FPI_Results['doppler_zero_status'] = 'ok'
+        FPI_Results['doppler_zero_reason'] = None
+    except BadDopplerReferenceError as e:
+        nsamp = len(FPI_Results['LOSwind'])
+        FPI_Results['LOSwind'] = np.nan*np.ones(nsamp)
+        FPI_Results['doppler_reference'] = np.nan*np.ones(nsamp)
+        FPI_Results['doppler_zero_status'] = 'failed'
+        FPI_Results['doppler_zero_reason'] = e.reason
+        logfile.write(datetime.datetime.now().strftime('%m/%d/%Y %H:%M:%S %p: ') + \
+                '%s. Winds set to NaN; temperatures and brightnesses kept. <BADDOPPLERREF>\n' % str(e))
+        warning_log.add(message='%s. Winds set to NaN; temperatures and brightnesses kept.' % str(e),
+                        title='Doppler reference failed',
+                        label='warning:bad_doppler_reference')
+        notify_the_humans = True
     # For now, do not add extra error bar Doppler reference,
     # because it is small and it's not clear how it should
     # be calculated.
@@ -2318,6 +2335,13 @@ def DopplerReference(FPI_Results, reference='zenith', statistic='mode'):
 
         sigma_v_thresh = 150 # don't use samples with an error bar greater than this
 
+        # If no Doppler reference could be established when the night was processed,
+        # its winds were set to NaN (see ParameterFit). There is nothing to re-reference,
+        # so return a zero reference instead of failing again.
+        if FPI_Results.get('doppler_zero_status') == 'failed':
+            n = len(FPI_Results['LOSwind'])
+            return (np.zeros(n), np.zeros(n))
+
         if reference == 'zenith':
                 # First, find all zenith measurements and linearly interpolate to each time
                 ind = all_indices('Zenith', FPI_Results['direction'])
@@ -2348,7 +2372,7 @@ def DopplerReference(FPI_Results, reference='zenith', statistic='mode'):
                 # Find the zero offset
                 ind = all_indices('Zenith',FPI_Results['direction'])
                 if len(ind)==0:
-                    raise BadDopplerReferenceError('Cannot establish Doppler reference: No zenith samples')
+                    raise BadDopplerReferenceError('Cannot establish Doppler reference: No zenith samples', reason='no_zenith')
 
                 # Eliminate samples with large error bars
                 sigma_v = FPI_Results['sigma_LOSwind'][ind]
@@ -2356,9 +2380,9 @@ def DopplerReference(FPI_Results, reference='zenith', statistic='mode'):
                 ind = np.array(ind)[ind_good]
 
                 if len(ind)==0:
-                    raise BadDopplerReferenceError('Cannot establish Doppler reference: No trustworthy zenith samples')
+                    raise BadDopplerReferenceError('Cannot establish Doppler reference: No trustworthy zenith samples', reason='no_trustworthy_zenith')
                 if len(ind) == 1:
-                    raise BadDopplerReferenceError('Cannot establish Doppler reference: Only 1 trustworthy zenith sample')
+                    raise BadDopplerReferenceError('Cannot establish Doppler reference: Only 1 trustworthy zenith sample', reason='single_zenith')
 
                 if np.array(FPI_Results['sigma_LOSwind'])[ind].sum() == 0:
                     ref_Dop = np.zeros(len(FPI_Results['LOSwind']))
