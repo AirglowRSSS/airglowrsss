@@ -62,7 +62,9 @@ def npz_facts(path, instrument, site, date):
     I = np.asarray(lv.get("I", []), float)
     if I.size:
         out["laser_I_median"] = float(np.nanmedian(I))
-        out["laser_I_change"] = float(np.nanmax(np.abs(I - np.nanmedian(I))) / np.nanmedian(I)) if np.nanmedian(I) else np.nan
+        med = np.nanmedian(I)
+        # a near-zero median (laser off/blocked) would make the ratio meaningless
+        out["laser_I_change"] = float(np.nanmax(np.abs(I - med)) / med) if med > 1 else np.nan
     rec = ch.summarize(r, instrument, site, date, source=os.path.basename(path))
     return out, rec
 
@@ -200,6 +202,9 @@ def plot_overview(df, instrument, path=None):
                 ax.plot(g["date"], g[col], ".", ms=4 if st == "laser_ok" else 7, color=COLORS.get(st, "k"),
                         label=st, zorder=3 if st != "laser_ok" else 2)
         ax.set_ylabel(label)
+        v = df[col].dropna()
+        if col == "laser_I_change" and len(v):
+            ax.set_ylim(0, max(1.0, float(np.percentile(v, 99.5))))
         for d in df.loc[df.status == "laser_break", "date"]:
             ax.axvline(d, color="k", lw=0.8, ls="--")
     ax = axes[-1]

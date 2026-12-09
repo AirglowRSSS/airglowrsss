@@ -417,8 +417,43 @@ def _reflag_job(args):
             f = np.asarray(res[which][f"{q}_quality_flag"]).astype(int)
             for k in (0, 1, 2):
                 out[f"{which}_{q[0].upper()}{k}"] = float(np.mean(f == k)) if len(f) else np.nan
+    out["reasons"] = flag_reasons(res["log"])
     shutil.rmtree(res["workdir"], ignore_errors=True)
     return out
+
+
+def flag_reasons(log):
+    """{reason: number of samples} from a process_instr log's per-sample flag lines,
+    e.g. '[cloud>-17: W2T1]' -> 'cloud>W2', '[skyI low W2T2]' -> 'skyI low',
+    '[calib default_params: T2]' -> 'calib default_params'."""
+    import re
+    from collections import Counter
+    c = Counter()
+    for line in log.splitlines():
+        if "[FINAL:" not in line:
+            continue
+        for tag in re.findall(r"\[([^\]]+)\]", line):
+            if tag.startswith("FINAL"):
+                continue
+            name = re.sub(r"\s*:?\s*W?\d?T?\d?$", "", tag).strip()
+            name = re.sub(r"^(cloud|ccdtemp)>-?\d+", r"\1>" + ("W2" if "W2T1" in tag and tag.startswith("cloud") else "W1"), name)
+            name = re.sub(r"^calib \d{8}, (\d+)d.*", "calib history", name)
+            c[name] += 1
+    return dict(c)
+
+
+def reason_table(batch):
+    """Fraction of samples carrying each flag reason, per instrument (from reflag_batch)."""
+    rows = []
+    for _, r in batch.iterrows():
+        if isinstance(r.get("reasons"), dict) and r.get("n"):
+            for k, v in r["reasons"].items():
+                rows.append({"instrument": r["instrument"], "reason": k, "samples": v})
+    if not rows:
+        return pd.DataFrame()
+    t = pd.DataFrame(rows).groupby(["reason", "instrument"]).samples.sum().unstack().fillna(0)
+    n = batch.dropna(subset=["n"]).groupby("instrument").n.sum()
+    return (t / n).round(3).sort_values(t.columns[0], ascending=False)
 
 
 def default_store():
