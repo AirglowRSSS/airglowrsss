@@ -14,7 +14,7 @@ from dagster_mysql import MySQLResource
 from dagster_ncsa import S3ResourceNCSA
 
 # Local imports
-from airglow import FPIprocess, fpiinfo, fpi_names, cloud_baseline
+from airglow import FPIprocess, fpiinfo, fpi_names, cloud_baseline, calibration_history
 from airglow.exceptions import NoSkyImagesError, BadLaserError
 from airglow.GitHubIssueHandler import SiteIssueManager, IssueType
 from airglow.github_config import github_config
@@ -39,6 +39,17 @@ class AnalysisConfig(dg.Config):
     # [-22, -10] thresholds and writes no summary.
     use_cloud_baseline: bool = True
     cloud_baseline_prefix: str = cloud_baseline.SUMMARY_PREFIX
+    # Laser calibration history (calibration_history.py): each laser night's
+    # calibration is recorded under calibration_prefix, and a night without a
+    # usable laser is fitted with the closest good earlier record instead of
+    # default_params ("backward"; "nearest" also looks at later nights, for
+    # backlog reprocessing). use_sky_center takes the fringe centre from the
+    # night's sky images when it disagrees with that calibration by > 0.5 px.
+    # False for use_calibration_history reads and writes no records.
+    use_calibration_history: bool = True
+    calibration_prefix: str = calibration_history.PREFIX
+    calibration_search: str = "backward"
+    use_sky_center: bool = True
 
     @property
     def year(self) -> str:
@@ -568,6 +579,50 @@ def plan_sky_tags(present_tags: list[str], expected_tags: list[str]) -> tuple[li
     return list(present_tags), missing
 
 
+def record_calibration(context, s3_client, bucket, npz_path, instr_name, site,
+                       observation_date, prefix=calibration_history.PREFIX):
+    """Store the laser calibration of a just-processed night. Never raises:
+    the history is an aid for later nights and must not fail this one."""
+    import numpy as np
+    try:
+        with np.load(npz_path, allow_pickle=True) as data:
+            results = data["FPI_Results"].reshape(-1)[0]
+        rec = calibration_history.record_laser_night(
+            s3_client, bucket, results, instr_name, site, observation_date,
+            source=os.path.basename(npz_path), prefix=prefix)
+        if rec is None:
+            context.log.info(f"No laser calibration to record from {os.path.basename(npz_path)}")
+        else:
+            gate = rec["gate"]
+            context.log.info(
+                f"Recorded laser calibration of {instr_name} {observation_date}: "
+                f"gate {'passed' if gate['passed'] else 'failed ' + str(gate['reasons'])}"
+                f"{', calibration break' if rec['break'] else ''}")
+        return rec
+    except Exception as err:
+        context.log.warning(f"Could not record the laser calibration of {instr_name} {observation_date}: {err}")
+        return None
+
+
+def lookup_calibration(context, s3_client, bucket, instr_name, site, observation_date,
+                       search="backward", prefix=calibration_history.PREFIX):
+    """The calibration for a night without a usable laser, or None (default_params).
+    Never raises."""
+    try:
+        cal = calibration_history.find_calibration(
+            s3_client, bucket, instr_name, site, observation_date, search=search, prefix=prefix)
+    except Exception as err:
+        context.log.warning(f"Could not read the calibration history of {instr_name}: {err}")
+        return None
+    if cal is None:
+        context.log.warning(f"No laser calibration history for {instr_name} at {site}; using default_params")
+    else:
+        context.log.info(
+            f"Using the laser calibration of {cal['night']} ({cal['age_days']} days"
+            f"{', across a calibration break' if cal['across_break'] else ''}) for {instr_name} {observation_date}")
+    return cal
+
+
 def tagged_instrsitedate(instrsitedate: str, sky_line_tag: str) -> str:
     """Base name process_instr uses for a tag's npz/log (see fpi_names.line_suffix)."""
     return instrsitedate + fpi_names.line_suffix(sky_line_tag)
@@ -738,6 +793,9 @@ def analyze_data(
                 else:
                     cloud_base, cloud_thresh = None, list(cloud_baseline.DEFAULT_THRESH)
 
+                calibration_recorded = not config.use_calibration_history
+                no_laser_calibration = "unset"   # looked up once, on the first night without a usable laser
+
                 present_tags = find_sky_tags(fpi_dir)
                 tags_to_process, missing_lines = plan_sky_tags(present_tags, expected_tags)
                 context.log.info(
@@ -803,6 +861,15 @@ def analyze_data(
                                 metadata=step_context
                             )
 
+                        if not calibration_recorded:
+                            # The laser fit does not depend on the sky line: record it once.
+                            calibration_recorded = record_calibration(
+                                context, s3.get_client(), EnvVar("DEST_BUCKET").get_value(),
+                                os.path.join(results_stub, f"{tag_name}.npz"),
+                                instr_name, config.site, observation_date,
+                                prefix=config.calibration_prefix,
+                            ) is not None
+
                         try:
                             results_path = EnvVar("RESULTS_PATH").get_value()
                             upload_results(
@@ -852,12 +919,24 @@ def analyze_data(
                             os.makedirs(os.path.dirname(laser_log), exist_ok=True)
                             os.replace(tag_log, laser_log)
 
+                        if no_laser_calibration == "unset":
+                            no_laser_calibration = None
+                            if config.use_calibration_history:
+                                no_laser_calibration = lookup_calibration(
+                                    context, s3.get_client(), EnvVar("DEST_BUCKET").get_value(),
+                                    instr_name, config.site, observation_date,
+                                    search=config.calibration_search,
+                                    prefix=config.calibration_prefix,
+                                )
+
                         try:
                             warning = FPIprocess.process_instr(
                                 instr_name,
                                 year,
                                 doy,
                                 reference='zenith',
+                                calibration=no_laser_calibration,
+                                use_sky_center=config.use_sky_center,
                                 mysql=mysql,
                                 sky_line_tag=sky_line_tag,
                                 fpi_dir=fpi_dir,

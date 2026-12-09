@@ -29,6 +29,8 @@ from os.path import basename
 # Sky line tags by line, and the results file names they map to. Other tags in
 # image filenames (L laser, B bias, D dark, ...) are not sky images.
 from airglow import fpi_names
+from airglow import calibration_history
+from airglow import sky_center
 from airglow.fpi_names import RED_LINE_TAGS, GREEN_LINE_TAGS, SKY_LINE_TAGS
 
 # For quick testing of these modules, force a reload
@@ -284,11 +286,89 @@ def query2(sql_cmd, params=None, mysql: MySQLResource = None):
         return rows
 
 
+def _no_laser_calibration(instrument, calibration, sky_fns, logfile, warning_log, instr_name):
+    """Instrument parameters for a night without a usable laser, and their provenance.
+
+    calibration: an earlier laser night's calibration (calibration_history), or
+    None for default_params. The centre comes from the night's sky fringes when
+    they disagree with the calibration's centre by more than SWITCH_PX.
+    """
+    stamp = lambda: datetime.datetime.now().strftime('%m/%d/%Y %H:%M:%S %p: ')
+    if calibration is not None:
+        instrument = calibration_history.apply_calibration(instrument, calibration)
+        info = {'calibration_source': 'history',
+                'calibration_night': calibration['night'],
+                'calibration_age_days': int(calibration['age_days']),
+                'calibration_across_break': bool(calibration.get('across_break', False))}
+        logfile.write(stamp() + 'No usable laser. Using the laser calibration of %s (%i days%s).\n'
+                      % (calibration['night'], calibration['age_days'],
+                         ', across a calibration break' if info['calibration_across_break'] else ''))
+    else:
+        info = {'calibration_source': 'default', 'calibration_night': None,
+                'calibration_age_days': None, 'calibration_across_break': False}
+        logfile.write(stamp() + 'No usable laser and no laser calibration history. Using default_params.\n')
+        warning_log.add(message='No laser calibration history for %s; fitted with default_params '
+                                '(temperatures flagged 2).' % instr_name,
+                        title='Calibration from default_params',
+                        label='warning:calibration_default')
+
+    calib_center = tuple(instrument['default_params']['center'])
+    sky = None
+    if sky_fns:
+        try:
+            sky = sky_center.sky_center(sky_fns, instrument, calib_center)
+        except Exception as e:
+            logfile.write(stamp() + 'Sky-fringe centre failed (%s); using the calibration centre.\n' % e)
+    center, source, dist, sky_break = calibration_history.choose_center(calib_center, sky)
+    if source == 'sky':
+        instrument = calibration_history.apply_calibration(instrument, center=center)
+    info.update({
+        'center_source': 'sky' if source == 'sky' else info['calibration_source'],
+        'sky_center': None if sky is None or sky['center'] is None else [float(v) for v in sky['center']],
+        'sky_center_ratio': None if sky is None else sky['contrast_ratio'],
+        'sky_center_status': None if sky is None else ('accepted' if sky['accepted'] else sky['reason']),
+        'center_disagreement_px': dist,
+        'center_break': bool(sky_break),
+    })
+    if sky is not None:
+        logfile.write(stamp() + 'Sky-fringe centre %s (contrast ratio %s, %s); calibration centre (%.2f, %.2f); using the %s centre%s.\n'
+                      % ('(%.2f, %.2f)' % tuple(sky['center']) if sky['center'] else 'none',
+                         'n/a' if sky['contrast_ratio'] is None else '%.2f' % sky['contrast_ratio'],
+                         info['sky_center_status'], calib_center[0], calib_center[1],
+                         'sky' if source == 'sky' else 'calibration',
+                         '' if dist is None else ' (%.2f px apart)' % dist))
+    if sky_break:
+        warning_log.add(message='Sky-fringe centre of %s is %.1f px from its calibration centre: the '
+                                'instrument may have moved or been refocused (calibration break). '
+                                'Temperatures flagged 2.' % (instr_name, dist),
+                        title='Possible calibration break',
+                        label='warning:calibration_break')
+    return instrument, info
+
+
+def _calibration_t_flag(FPI_Results, reference):
+    """(T flag, log note) from the calibration provenance. Nights processed
+    before P10 have none: a zenith-reference night then used default_params."""
+    if FPI_Results.get('reference', reference) != 'zenith':
+        return 0, 'laser'
+    source = FPI_Results.get('calibration_source', 'default')
+    age = FPI_Results.get('calibration_age_days')
+    across = FPI_Results.get('calibration_across_break', False)
+    cbreak = FPI_Results.get('center_break', False)
+    flag = calibration_history.t_flag(source, age, across, cbreak)
+    if source == 'history':
+        note = 'calib %s, %sd%s%s' % (FPI_Results.get('calibration_night'), age,
+                                     ', across break' if across else '', ', centre break' if cbreak else '')
+    else:
+        note = 'calib default_params'
+    return flag, note
+
+
 def process_instr(instr_name ,year, doy,
                   mysql:MySQLResource,
                   reference='laser', sky_line_tag='X', use_npz = False,
                   wind_err_thresh=100., temp_err_thresh=100., cloud_thresh = [-22.,-10.],
-                  cloud_baseline=None,
+                  cloud_baseline=None, calibration=None, use_sky_center=True,
                   send_to_website=False, enable_share=False, send_to_madrigal=False,
                   enable_windfield_estimate=False, notify_the_humans = False,
                   fpi_dir='/home/jmakela/tmp/mango/fpi/', bw_dir='/home/jmakela/tmp/mango/templogs/cloudsensor/',
@@ -326,6 +406,15 @@ def process_instr(instr_name ,year, doy,
                         (see cloud_baseline.py) and falls back to [-22, -10].
         cloud_baseline - float or None. The clear-sky baseline cloud_thresh came from;
                         only recorded (with cloud_thresh) in FPI_Results.
+        calibration - dict or None. Only used with reference='zenith' (no usable laser):
+                        a laser calibration from an earlier night, as returned by
+                        calibration_history.select()/find_calibration(). Its parameters
+                        replace default_params/nominal_t in the fit. None uses
+                        default_params. The source and age are recorded in FPI_Results
+                        and set the temperature flag (calibration_history.t_flag).
+        use_sky_center - bool. Only with reference='zenith': find the fringe centre from
+                        the night's sky images (sky_center.py) and use it when it differs
+                        from the calibration's centre by more than 0.5 px.
         send_to_website - bool. If True, connect to the database at Illinois and update
                           the website. This will only work if run at Illinois.
         enable_share - bool. If True, and if site['share']==True, then save a copy of the npz
@@ -491,6 +580,14 @@ def process_instr(instr_name ,year, doy,
             logfile.write(datetime.datetime.now().strftime('%m/%d/%Y %H:%M:%S %p: ') + 'About %i/%i sky images from %s had temperatures over -10C between %s and %s. <HOTCCD> \n' % (nbad, temps.size, instr_name, str(start_dt), str(stop_dt)))
             logfile.close()
             raise Exception('About %i/%i sky images from %s had temperatures over -10C between %s and %s. <HOTCCD> \n' % (nbad, temps.size, instr_name, str(start_dt), str(stop_dt)))
+
+    # Calibration for a night without a usable laser (P10): an earlier laser
+    # night's calibration if given, else default_params; the centre from the
+    # sky fringes when it disagrees with that calibration's centre.
+    calib_info = None
+    if reference == 'zenith' and not use_npz:
+        instrument, calib_info = _no_laser_calibration(
+            instrument, calibration, sky_fns if use_sky_center else [], logfile, warning_log, instr_name)
 
     npzname = results_stub + instrsitedate + '.npz' # the name of the npz file to save to
     Diagnostic_Fig = plt.figure(dpi=300, figsize=(10,7.5)) # Figure for diagnostics to be drawn to
@@ -770,10 +867,15 @@ def process_instr(instr_name ,year, doy,
     # get_bad_data_flags returns [bad_wind_flag, bad_temp_flag]
     [w_flag_manual, t_flag_manual] = fpiinfo.get_bad_data_flags(instr_name, nominal_dt)
     laser_drift = laser_is_drifting()
+    if calib_info is not None:
+        FPI_Results.update(calib_info)
+    calib_t_flag, calib_note = _calibration_t_flag(FPI_Results, reference)
+    FPI_Results['doppler_zero'] = 'laser_offset' if FPI_Results.get('reference') == 'laser' else 'zenith'
     logfile.write(datetime.datetime.now().strftime('%m/%d/%Y %H:%M:%S %p: ') + ' Quality Flag Calculation:\n')
     logfile.write('\t\tManual Wind Flag: %i\n' % w_flag_manual)
     logfile.write('\t\tManual Temperature Flag: %i\n' % t_flag_manual)
     logfile.write('\t\tLaser Drift: %s\n' % laser_drift)
+    logfile.write('\t\tCalibration: %s -> T%i\n' % (calib_note, calib_t_flag))
     logfile.write('\t\tSample-specific flags:\n')
     wind_quality_flag = np.zeros(len(FPI_Results['sky_times']))
     temp_quality_flag = np.zeros(len(FPI_Results['sky_times']))
@@ -796,10 +898,9 @@ def process_instr(instr_name ,year, doy,
             t_flag = 1
             w_flag = 1
             logfile.write('[skyB high W1T1] ')
-        if (reference == 'zenith'): # Zenith Processing
-            t_flag = 1
+        if (reference == 'zenith'): # Zenith zero: vertical wind forced to zero
             w_flag = 1
-            logfile.write('[zen ref W1T1] ')
+            logfile.write('[zen ref W1] ')
         if laser_drift:
             w_flag = 1
             logfile.write('[laser drift W1] ')
@@ -840,6 +941,10 @@ def process_instr(instr_name ,year, doy,
             # Temperatures do not depend on it, so the T flag is left alone.
             w_flag = 2
             logfile.write('[no Doppler ref: W2] ')
+        if calib_t_flag > 0:
+            # No laser this night: the calibration's source and age (see calibration_history)
+            t_flag = max(t_flag, calib_t_flag)
+            logfile.write('[%s: T%i] ' % (calib_note, calib_t_flag))
         # A manual override can increase the calculated flag, but not decrease
         t_flag = max(t_flag,t_flag_manual)
         w_flag = max(w_flag,w_flag_manual)

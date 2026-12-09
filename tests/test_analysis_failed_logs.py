@@ -106,6 +106,8 @@ def _run(outcomes):
          patch.object(aa.FPIprocess, "process_instr",
                       side_effect=_fake_process_instr(outcomes)), \
          patch.object(aa, "find_sky_tags", return_value=["XR", "XG"]), \
+         patch.object(aa, "record_calibration", return_value=None), \
+         patch.object(aa, "lookup_calibration", return_value=None), \
          patch.object(aa, "DagsterErrorHandler"):
         result = aa.analyze_data(_mock_context(), config, s3, MagicMock())
     deleted = [c.kwargs["Key"] for c in s3.get_client.return_value.delete_object.call_args_list]
@@ -148,3 +150,31 @@ def test_generic_failure_log_goes_to_failed():
     })
     assert uploads["results/2026/failed/minime05_uao_20260407_xr.log"] == "laser attempt\n"
     assert "results/2026/minime05_uao_20260407_xr.log" not in uploads
+
+
+def test_calibration_history_wiring():
+    """A laser night is recorded once; a zenith retry gets the looked-up calibration."""
+    cal = {"night": "20260401", "age_days": 6, "across_break": False}
+    calls = []
+    fake = _fake_process_instr({("XR", "laser"): BadLaserError("bad"), ("XR", "zenith"): None,
+                                ("XG", "laser"): None})
+
+    def spy(*a, **kw):
+        calls.append(kw)
+        return fake(*a, **kw)
+
+    s3 = MagicMock()
+    config = aa.AnalysisConfig(site="uao", observation_date="20260407", instrument_name="minime05")
+    with patch.object(aa, "download_fpi_data"), \
+         patch.object(aa, "get_instrument_info",
+                      return_value=("minime05", "uao", "20260407", "minime05_uao_20260407", ["XR", "XG"])), \
+         patch.object(aa.FPIprocess, "process_instr", side_effect=spy), \
+         patch.object(aa, "find_sky_tags", return_value=["XR", "XG"]), \
+         patch.object(aa, "record_calibration", return_value={"gate": {}}) as rec, \
+         patch.object(aa, "lookup_calibration", return_value=cal) as look, \
+         patch.object(aa, "DagsterErrorHandler"):
+        aa.analyze_data(_mock_context(), config, s3, MagicMock())
+    zen = [c for c in calls if c.get("reference") == "zenith"]
+    assert zen and zen[0]["calibration"] is cal and zen[0]["use_sky_center"] is True
+    assert look.call_count == 1
+    assert rec.call_count == 1 and rec.call_args.args[3].endswith("minime05_uao_20260407_xg.npz")

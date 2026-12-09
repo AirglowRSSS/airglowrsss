@@ -1,0 +1,396 @@
+"""
+Laser calibration history, for nights without a usable laser (P10).
+
+After each laser night, one JSON record of that night's calibration (nightly
+medians of the laser-fit parameters and the centre) is stored at
+    {PREFIX}/{instrument}/{YYYY}/{instrument}_{site}_{YYYYMMDD}.json
+When the laser is missing or bad, process_instr fits the sky with the closest
+good record instead of fpiinfo's default_params.
+
+Validation (PIPELINE_ISSUES.md P10, 2025, minime05/10/11/12, red and green):
+median |T bias| vs the night's own laser is 7 K for a 1-day-old calibration,
+13 K (7 d), 16 K (30 d), 23 K (90 d), 34 K (1 yr), against 125 K for
+default_params (up to ~4,700 K when its centre is stale). Winds move by only
+1.4-2 m/s for any history age. The large failures come from calibration
+breaks (centre moves), not age.
+
+Each record carries:
+- gate: whether the night's own calibration looks sound, judged against the
+  records before it in the same segment (enough laser images, centre scatter,
+  laser chi-squared below the segment's 75th percentile, and no jump in a1,
+  b0 or the centre). Bad laser nights exist (e.g. minime12 2025-12-03); they
+  must not be used as history.
+- break: the centre jumped by more than BREAK_PX from the previous good
+  record (or the site changed): a new calibration segment starts here
+  (e.g. minime10 2024-09-05, +11.8/+18.4 px). A one-night jump that returns
+  is re-marked as an outlier when the next record arrives.
+
+Records are written in date order (live runs, or the backfill script), so the
+gate and break of a record only ever depend on earlier records.
+"""
+import datetime
+import json
+
+import numpy as np
+
+PREFIX = "calibration"
+VERSION = 1
+PARAMS = ("R", "alpha", "a1", "a2", "b0", "b1", "b2", "t")
+
+MIN_LASER_IMAGES = 10
+MAX_CENTER_STD_PX = 0.3
+CHI_PERCENTILE = 75          # laser chi2 must not exceed this percentile of recent records
+CHI_WINDOW = 60
+CHI_MIN_RECORDS = 10
+# Jump test: |x - median| / MAD of the previous JUMP_WINDOW records of the
+# segment (all of them, passed or not, so a drift cannot lock the gate shut).
+# On 2024-26 records it rejects 5-18% of nights and catches the four known
+# bad minime12 laser nights (2025-04-17/18, 11-30, 12-03; 7-30 MADs off).
+# Only records from the previous JUMP_MAX_AGE_DAYS count: after a laser outage
+# (e.g. minime12, Aug-Oct 2025) the parameters may have moved, and the test is
+# skipped until JUMP_MIN_RECORDS new nights exist.
+JUMP_WINDOW = 15
+JUMP_MAX_AGE_DAYS = 30
+JUMP_MIN_RECORDS = 5
+JUMP_MAX_MAD = 6.0
+JUMP_FLOOR = {"a1": 0.002, "b0": 0.005, "cx": 0.02, "cy": 0.02}
+BREAK_PX = 3.0
+
+SWITCH_PX = 0.5              # use the sky centre when it differs from the calibration centre by more
+FRESH_DAYS = 30              # T flag 0 up to this age
+OLD_DAYS = 365               # T flag 1 up to this age, 2 beyond
+
+
+# ---------------------------------------------------------------------------
+# Records
+# ---------------------------------------------------------------------------
+
+def _date_str(d):
+    return d if isinstance(d, str) else d.strftime("%Y%m%d")
+
+
+def record_key(instrument, site, date, prefix=PREFIX):
+    date = _date_str(date)
+    return f"{prefix}/{instrument}/{date[:4]}/{instrument}_{site}_{date}.json"
+
+
+def summarize(fpi_results, instrument, site, date, source=None):
+    """Calibration record of one laser night from its FPI_Results, or None if
+    the night has no laser calibration (zenith reference)."""
+    lv = fpi_results.get("laser_value") or {}
+    if fpi_results.get("reference") != "laser" or not lv:
+        return None
+    params, spread = {}, {}
+    for p in PARAMS:
+        v = np.asarray(lv.get(p, []), float)
+        v = v[np.isfinite(v)]
+        if len(v) == 0:
+            return None
+        params[p] = float(np.median(v))
+        spread[p] = float(np.subtract(*np.percentile(v, [75, 25])))
+    cp = np.atleast_2d(np.asarray(fpi_results.get("center_pixel"), float))
+    if cp.size < 2:
+        return None
+    chi = np.asarray(fpi_results.get("laser_chisqr", []), float)
+    return {
+        "version": VERSION,
+        "instrument": instrument,
+        "site": site,
+        "date": _date_str(date),
+        "n_laser": int(len(fpi_results.get("laser_times", []))),
+        "laser_chi": float(np.nanmedian(chi)) if chi.size else None,
+        "params": params,
+        "spread": spread,
+        "center": [float(np.median(cp[:, 0])), float(np.median(cp[:, 1]))],
+        "center_std": float(np.max(np.std(cp, 0))) if len(cp) > 1 else 0.0,
+        "source": source,
+        "gate": None,
+        "break": False,
+    }
+
+
+def _basic_reasons(rec, chi_ref):
+    reasons = []
+    if rec["n_laser"] < MIN_LASER_IMAGES:
+        reasons.append("few_laser_images")
+    if rec["center_std"] > MAX_CENTER_STD_PX:
+        reasons.append("center_scatter")
+    if not all(np.isfinite(list(rec["params"].values()))):
+        reasons.append("nonfinite_params")
+    if chi_ref is not None and rec["laser_chi"] is not None and rec["laser_chi"] > chi_ref:
+        reasons.append("laser_chi")
+    return reasons
+
+
+def _values(rec):
+    return {"a1": rec["params"]["a1"], "b0": rec["params"]["b0"],
+            "cx": rec["center"][0], "cy": rec["center"][1]}
+
+
+def _center_dist(a, b):
+    return float(np.hypot(a["center"][0] - b["center"][0], a["center"][1] - b["center"][1]))
+
+
+def evaluate(rec, previous):
+    """Set rec['gate'] and rec['break'] from the earlier records of the same
+    instrument (any order; only same-site records count).
+
+    Returns (rec, amended): amended is an earlier record to rewrite (a
+    one-night centre jump re-marked as an outlier), or None.
+    """
+    prev = sorted((p for p in previous if p and p.get("date", "") < rec["date"]),
+                  key=lambda p: p["date"])
+    amended = None
+    same_site = [p for p in prev if p.get("site") == rec["site"]]
+
+    # A one-night jump that returns: the previous record was a tentative break,
+    # and this record is back near the record before it.
+    if len(same_site) >= 2 and same_site[-1].get("break"):
+        b, before = same_site[-1], same_site[-2]
+        if _center_dist(rec, before) <= BREAK_PX < _center_dist(rec, b):
+            b = dict(b, **{"break": False, "gate": {"passed": False, "reasons": ["outlier"]}})
+            same_site[-1] = b
+            amended = b
+
+    # segment: records since the last break, at this site
+    seg = []
+    for p in same_site:
+        seg = [p] if p.get("break") else seg + [p]
+    passed = lambda p: (p.get("gate") or {}).get("passed")
+
+    # Centre reference: the latest passed record of the segment, else the
+    # segment's first record (a break whose night failed a gate), else the
+    # latest passed record at the site.
+    ref = next((p for p in reversed(seg) if passed(p)), None) or (seg[0] if seg else None)
+    if ref is None:
+        ref = next((p for p in reversed(same_site) if passed(p)), None)
+    site_changed = bool(prev) and prev[-1].get("site") != rec["site"]
+    rec["break"] = bool(site_changed or (ref is not None and _center_dist(rec, ref) > BREAK_PX))
+    if rec["break"]:
+        seg = []
+
+    chis = [p["laser_chi"] for p in seg[-CHI_WINDOW:] if p.get("laser_chi") is not None]
+    chi_ref = float(np.percentile(chis, CHI_PERCENTILE)) if len(chis) >= CHI_MIN_RECORDS else None
+    reasons = _basic_reasons(rec, chi_ref)
+
+    window = [p for p in seg if (p.get("gate") or {}).get("reasons") != ["outlier"]
+              and _days(rec["date"], p["date"]) <= JUMP_MAX_AGE_DAYS][-JUMP_WINDOW:]
+    if len(window) >= JUMP_MIN_RECORDS:
+        vals = _values(rec)
+        for k in ("a1", "b0", "cx", "cy"):
+            w = np.array([_values(p)[k] for p in window])
+            med = np.median(w)
+            scale = max(np.median(np.abs(w - med)), JUMP_FLOOR[k])
+            if abs(vals[k] - med) / scale > JUMP_MAX_MAD:
+                reasons.append(f"jump_{k}")
+    rec["gate"] = {"passed": not reasons, "reasons": reasons}
+    return rec, amended
+
+
+# ---------------------------------------------------------------------------
+# Selection
+# ---------------------------------------------------------------------------
+
+def _days(a, b):
+    return (datetime.datetime.strptime(a, "%Y%m%d") - datetime.datetime.strptime(b, "%Y%m%d")).days
+
+
+def select(records, site, date, search="backward"):
+    """Calibration for a night without a usable laser.
+
+    records: the instrument's records (any order). Only passed records at the
+    same site are used. 'backward' (live runs) uses earlier nights only;
+    'nearest' (backlog reprocessing) also later ones. A record in the night's
+    own segment (no break between them) is preferred; failing that, the most
+    recent earlier record, marked across_break. None if nothing qualifies.
+    """
+    date = _date_str(date)
+    recs = sorted((r for r in records if r and r.get("site") == site and r.get("date") != date),
+                  key=lambda r: r["date"])
+    before = [r for r in recs if r["date"] < date]
+    after = [r for r in recs if r["date"] > date]
+
+    def walk_back(seq):
+        """Latest passed earlier record, and whether a break lies between it and the night."""
+        crossed = False
+        for r in seq:                         # newest first
+            if (r.get("gate") or {}).get("passed"):
+                return r, crossed
+            if r.get("break"):
+                crossed = True                # older records belong to an earlier segment
+        return None, crossed
+
+    def walk_forward(seq):
+        """Earliest passed later record in the night's segment."""
+        for r in seq:                         # oldest first
+            if r.get("break"):
+                return None                   # a new segment starts here
+            if (r.get("gate") or {}).get("passed"):
+                return r
+        return None
+
+    back, back_crossed = walk_back(list(reversed(before)))
+    fwd = walk_forward(after) if search == "nearest" else None
+    candidates = []
+    if back is not None and not back_crossed:
+        candidates.append(back)
+    if fwd is not None:
+        candidates.append(fwd)
+    if candidates:
+        best = min(candidates, key=lambda r: abs(_days(date, r["date"])))
+        return _calibration(best, date, across_break=False)
+    if back is not None:
+        return _calibration(back, date, across_break=True)
+    return None
+
+
+def _calibration(rec, date, across_break):
+    return {"params": dict(rec["params"]), "center": list(rec["center"]),
+            "night": rec["date"], "site": rec["site"],
+            "age_days": abs(_days(date, rec["date"])), "across_break": bool(across_break)}
+
+
+def t_flag(calibration_source, age_days=None, across_break=False, sky_break=False):
+    """Temperature quality flag implied by where the calibration came from."""
+    if calibration_source == "laser":
+        return 0
+    if calibration_source != "history" or across_break or sky_break or age_days is None:
+        return 2
+    if age_days <= FRESH_DAYS:
+        return 0
+    if age_days <= OLD_DAYS:
+        return 1
+    return 2
+
+
+def apply_calibration(instrument, calibration=None, center=None):
+    """Copy of instrument whose default_params/nominal_t hold the calibration,
+    including its centre (process_instr's no-laser fit reads them); center, if
+    given, overrides the centre."""
+    import copy
+    inst = copy.deepcopy(instrument)
+    if calibration is not None:
+        for p in ("R", "alpha", "a1", "a2", "b0", "b1", "b2"):
+            inst["default_params"][p] = calibration["params"][p]
+        t = calibration["params"].get("t")
+        if t is not None and np.isfinite(t):
+            inst["nominal_t"] = t
+        if calibration.get("center") is not None:
+            inst["default_params"]["center"] = (float(calibration["center"][0]), float(calibration["center"][1]))
+    if center is not None:
+        inst["default_params"]["center"] = (float(center[0]), float(center[1]))
+    return inst
+
+
+def choose_center(calibration_center, sky):
+    """(centre, source, disagreement_px, sky_break) from the calibration centre
+    and the sky_center.sky_center() result."""
+    if sky is None or not sky.get("accepted"):
+        return tuple(calibration_center), "calibration", None, False
+    d = float(np.hypot(sky["center"][0] - calibration_center[0], sky["center"][1] - calibration_center[1]))
+    if d > SWITCH_PX:
+        return tuple(sky["center"]), "sky", d, d > BREAK_PX
+    return tuple(calibration_center), "calibration", d, False
+
+
+# ---------------------------------------------------------------------------
+# S3 (boto3-style client)
+# ---------------------------------------------------------------------------
+
+def _missing(err):
+    return getattr(err, "response", {}).get("Error", {}).get("Code") in ("404", "NoSuchKey")
+
+
+def list_dates(s3_client, bucket, instrument, years, prefix=PREFIX):
+    """{date: key} of the instrument's records in the given years."""
+    out = {}
+    for y in years:
+        token = None
+        while True:
+            kw = {"Bucket": bucket, "Prefix": f"{prefix}/{instrument}/{y}/"}
+            if token:
+                kw["ContinuationToken"] = token
+            resp = s3_client.list_objects_v2(**kw)
+            for o in resp.get("Contents", []):
+                name = o["Key"].rsplit("/", 1)[-1]
+                if name.endswith(".json"):
+                    out[name[:-5].rsplit("_", 1)[-1]] = o["Key"]
+            token = resp.get("NextContinuationToken")
+            if resp.get("IsTruncated") is not True or not isinstance(token, str):
+                break
+    return out
+
+
+def get_record(s3_client, bucket, key):
+    try:
+        return json.loads(s3_client.get_object(Bucket=bucket, Key=key)["Body"].read())
+    except Exception as err:
+        if _missing(err):
+            return None
+        raise
+
+
+def put_record(s3_client, bucket, rec, prefix=PREFIX):
+    key = record_key(rec["instrument"], rec["site"], rec["date"], prefix)
+    s3_client.put_object(Bucket=bucket, Key=key, Body=json.dumps(rec).encode(),
+                         ContentType="application/json")
+    return key
+
+
+def load_near(s3_client, bucket, instrument, date, n_before=CHI_WINDOW, n_after=0,
+              years_back=2, prefix=PREFIX):
+    """Up to n_before records before date and n_after after it (only those are
+    downloaded; a record is a few hundred bytes)."""
+    date = _date_str(date)
+    y = int(date[:4])
+    years = range(y - years_back, y + (2 if n_after else 1))
+    keys = list_dates(s3_client, bucket, instrument, years, prefix)
+    dates = sorted(keys)
+    sel = [d for d in dates if d < date][-n_before:] + ([d for d in dates if d > date][:n_after] if n_after else [])
+    return [r for r in (get_record(s3_client, bucket, keys[d]) for d in sel) if r]
+
+
+def record_laser_night(s3_client, bucket, fpi_results, instrument, site, date, source=None, prefix=PREFIX):
+    """Summarize, gate and store one laser night. Returns the record (or None)."""
+    rec = summarize(fpi_results, instrument, site, date, source)
+    if rec is None:
+        return None
+    previous = load_near(s3_client, bucket, instrument, date, prefix=prefix)
+    rec, amended = evaluate(rec, previous)
+    put_record(s3_client, bucket, rec, prefix)
+    if amended is not None:
+        put_record(s3_client, bucket, amended, prefix)
+    return rec
+
+
+def find_calibration(s3_client, bucket, instrument, site, date, search="backward",
+                     prefix=PREFIX, years_back=3):
+    """The calibration select() picks from the stored records, downloading them
+    in growing batches outward from the night until the choice is settled."""
+    date = _date_str(date)
+    y = int(date[:4])
+    keys = list_dates(s3_client, bucket, instrument,
+                      range(y - years_back, y + (2 if search == "nearest" else 1)), prefix)
+    before = sorted(d for d in keys if d < date)[::-1]          # newest first
+    after = sorted(d for d in keys if d > date) if search == "nearest" else []
+    cache = {}
+
+    def fetch(ds):
+        for d in ds:
+            if d not in cache:
+                cache[d] = get_record(s3_client, bucket, keys[d])
+        return [cache[d] for d in ds if cache[d]]
+
+    n = 20
+    while True:
+        recs = fetch(before[:n]) + fetch(after[:n])
+        cal = select(recs, site, date, search)
+        exhausted = n >= len(before) and n >= len(after)
+        # A same-segment choice cannot be beaten by records further out, except
+        # that a later record could be nearer than the earlier one found so far.
+        if cal is not None and (not cal["across_break"] or exhausted):
+            if search != "nearest" or exhausted or cal["age_days"] <= _days(after[min(n, len(after)) - 1], date):
+                return cal
+        if exhausted:
+            return cal
+        n *= 2
