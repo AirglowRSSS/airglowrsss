@@ -29,7 +29,7 @@ import boto3
 import numpy as np
 from dotenv import load_dotenv
 
-from airglow import calibration_history, fpi_names
+from airglow import calibration_history
 
 logger = logging.getLogger("backfill_calibration_history")
 
@@ -39,24 +39,6 @@ def list_keys(client, bucket, prefix):
     for page in client.get_paginator("list_objects_v2").paginate(Bucket=bucket, Prefix=prefix):
         keys += [o["Key"] for o in page.get("Contents", [])]
     return keys
-
-
-def night_npz(keys, instrument):
-    """{(site, date): key}, one npz per night, preferring the red line."""
-    rank = {"red": 0, "green": 1, None: 2}
-    best = {}
-    for k in keys:
-        name = os.path.basename(k)
-        if not name.endswith(".npz"):
-            continue
-        parts = name[:-4].split("_")
-        if len(parts) < 3 or parts[0] != instrument or not parts[2].isdigit() or len(parts[2]) != 8:
-            continue
-        site, date = parts[1], parts[2]
-        r = rank.get(fpi_names.line_of_basename(name[:-4]), 2)
-        if (site, date) not in best or r < best[(site, date)][0]:
-            best[(site, date)] = (r, k)
-    return {sd: k for sd, (r, k) in best.items()}
 
 
 def summarize_key(client, bucket, key, instrument, site, date, workdir):
@@ -99,7 +81,7 @@ def main():
     keys = []
     for y in range(y0, y1 + 1):
         keys += list_keys(client, bucket, f"{results_path}/{y}/{instr}_")
-    nights = {sd: k for sd, k in night_npz(keys, instr).items() if args.start <= sd[1] <= args.end}
+    nights = {sd: k for sd, k in calibration_history.pick_night_npz(keys, instr).items() if args.start <= sd[1] <= args.end}
     logger.info(f"{len(nights)} nights with results for {instr}")
 
     existing = calibration_history.list_dates(client, bucket, instr, range(y0 - 2, y1 + 1), args.prefix)

@@ -293,6 +293,27 @@ def choose_center(calibration_center, sky):
     return tuple(calibration_center), "calibration", d, False
 
 
+def pick_night_npz(keys, instrument):
+    """{(site, date): key} from a results listing, one npz per night, preferring
+    the red line (the laser fit does not depend on the sky line)."""
+    import os
+    from airglow import fpi_names
+    rank = {"red": 0, "green": 1}
+    best = {}
+    for k in keys:
+        name = os.path.basename(k)
+        if not name.endswith(".npz"):
+            continue
+        parts = name[:-4].split("_")
+        if len(parts) < 3 or parts[0] != instrument or not (parts[2].isdigit() and len(parts[2]) == 8):
+            continue
+        sd = (parts[1], parts[2])
+        r = rank.get(fpi_names.line_of_basename(name[:-4]), 2)
+        if sd not in best or r < best[sd][0]:
+            best[sd] = (r, k)
+    return {sd: k for sd, (r, k) in best.items()}
+
+
 # ---------------------------------------------------------------------------
 # S3 (boto3-style client)
 # ---------------------------------------------------------------------------
