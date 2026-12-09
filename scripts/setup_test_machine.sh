@@ -49,18 +49,18 @@ if [ -x "$HOME/miniforge3/bin/conda" ]; then
 elif command -v conda >/dev/null 2>&1; then
     CONDA="$(command -v conda)"
 else
-    curl -fsSL -o "$BASE/miniforge.sh" \
-        "https://github.com/conda-forge/miniforge/releases/latest/download/Miniforge3-Linux-$(uname -m).sh"
+    url="https://github.com/conda-forge/miniforge/releases/latest/download/Miniforge3-Linux-$(uname -m).sh"
+    if command -v curl >/dev/null 2>&1; then curl -fsSL -o "$BASE/miniforge.sh" "$url"
+    elif command -v wget >/dev/null 2>&1; then wget -q -O "$BASE/miniforge.sh" "$url"
+    else python3 -c "import sys, urllib.request; urllib.request.urlretrieve(sys.argv[1], sys.argv[2])" "$url" "$BASE/miniforge.sh"; fi
     bash "$BASE/miniforge.sh" -b -p "$HOME/miniforge3"
     rm "$BASE/miniforge.sh"
     CONDA="$HOME/miniforge3/bin/conda"
 fi
 echo "using $CONDA"
+# Do not inherit another conda installation's state
+unset CONDA_PREFIX CONDA_DEFAULT_ENV CONDA_SHLVL CONDA_PROMPT_MODIFIER CONDA_EXE CONDA_PYTHON_EXE || true
 CONDA_BASE="$("$CONDA" info --base)"
-set +u   # conda's shell scripts use unset variables
-# shellcheck disable=SC1091
-source "$CONDA_BASE/etc/profile.d/conda.sh"
-set -u
 
 # 3. code ------------------------------------------------------------------
 say "Repository ($BRANCH)"
@@ -93,22 +93,21 @@ git -C "$WORKDIR" log --oneline -1
 
 # 4. environment -----------------------------------------------------------
 say "Conda env $ENV_NAME"
-if ! conda env list | awk '{print $1}' | grep -qx "$ENV_NAME"; then
-    conda create -y -n "$ENV_NAME" python=3.12
+ENV_PREFIX="$CONDA_BASE/envs/$ENV_NAME"
+if [ ! -x "$ENV_PREFIX/bin/python" ]; then
+    # mahotas from conda-forge: prebuilt, so no C++ compiler is needed
+    "$CONDA" create -y -p "$ENV_PREFIX" -c conda-forge python=3.12 mahotas=1.4.18
 fi
-set +u
-conda activate "$ENV_NAME"
-set -u
-python -m pip install --upgrade pip
-python -m pip install -r "$WORKDIR/scripts/test_machine_requirements.txt"
-python -m pip install -e "$WORKDIR[dagster,dev]" -c "$WORKDIR/scripts/test_machine_requirements.txt"
+PY="$ENV_PREFIX/bin/python"     # use the env's python directly (no 'conda activate' needed)
+"$PY" -m pip install --upgrade pip
+"$PY" -m pip install -r "$WORKDIR/scripts/test_machine_requirements.txt"
+"$PY" -m pip install -e "$WORKDIR[dagster,dev]" -c "$WORKDIR/scripts/test_machine_requirements.txt"
 
 # 5. activate helper -------------------------------------------------------
 say "Activate helper"
 cat > "$BASE/activate.sh" <<EOF
 # source ~/airglow-test/activate.sh
-source "$CONDA_BASE/etc/profile.d/conda.sh"
-conda activate $ENV_NAME
+export PATH="$ENV_PREFIX/bin:\$PATH"
 cd "$WORKDIR"
 # Use at most $MAX_CORES cores: one thread per process, $MAX_CORES worker processes.
 export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 NUMEXPR_NUM_THREADS=1
@@ -121,11 +120,11 @@ echo "wrote $BASE/activate.sh"
 
 # 6. tests and kernel ------------------------------------------------------
 say "Unit tests"
-(cd "$WORKDIR" && OMP_NUM_THREADS=1 python -m pytest -q -p no:warnings tests/test_*.py) \
+(cd "$WORKDIR" && OMP_NUM_THREADS=1 "$PY" -m pytest -q -p no:warnings tests/test_*.py) \
     || echo "!! some tests failed: see above"
 
 say "Jupyter kernel"
-python -m ipykernel install --user --name "$ENV_NAME" --display-name "Python ($ENV_NAME)"
+"$PY" -m ipykernel install --user --name "$ENV_NAME" --display-name "Python ($ENV_NAME)"
 
 say "Done"
 cat <<EOF

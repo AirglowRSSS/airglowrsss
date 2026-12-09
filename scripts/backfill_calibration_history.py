@@ -45,7 +45,7 @@ def summarize_key(client, bucket, key, instrument, site, date, workdir):
     local = os.path.join(workdir, os.path.basename(key))
     client.download_file(Bucket=bucket, Key=key, Filename=local)
     try:
-        with np.load(local, allow_pickle=True) as data:
+        with np.load(local, allow_pickle=True, encoding="latin1") as data:   # some npz were pickled by Python 2
             results = data["FPI_Results"].reshape(-1)[0]
         return calibration_history.summarize(results, instrument, site, date, source=os.path.basename(key))
     finally:

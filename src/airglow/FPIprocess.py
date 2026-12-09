@@ -598,7 +598,7 @@ def process_instr(instr_name ,year, doy,
             if os.path.exists(_candidate):
                 npzload = _candidate
                 break
-        npzfile = np.load(npzload,allow_pickle=True)
+        npzfile = np.load(npzload,allow_pickle=True,encoding='latin1') # latin1: npz pickled by Python 2
         FPI_Results = npzfile['FPI_Results']
         FPI_Results = FPI_Results.reshape(-1)[0]
         del npzfile.f # http://stackoverflow.com/questions/9244397/memory-overflow-when-using-numpy-load-in-a-loop

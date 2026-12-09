@@ -45,7 +45,7 @@ def npz_facts(path, instrument, site, date):
     summary numbers. Runs in a worker process."""
     out = {"instrument": instrument, "site": site, "date": date, "npz": os.path.basename(path)}
     try:
-        with np.load(path, allow_pickle=True) as d:
+        with np.load(path, allow_pickle=True, encoding="latin1") as d:   # some npz were pickled by Python 2
             r = d["FPI_Results"].reshape(-1)[0]
     except Exception as e:
         out["error"] = str(e)
@@ -226,7 +226,7 @@ def plot_night(store, df, date, window_days=10, path=None):
     date = pd.Timestamp(date)
     row = df.loc[df.date == date].iloc[0]
     key = f"{store.results_path}/{date:%Y}/{row['npz']}"
-    with np.load(store.fetch(key), allow_pickle=True) as d:
+    with np.load(store.fetch(key), allow_pickle=True, encoding="latin1") as d:
         r = d["FPI_Results"].reshape(-1)[0]
     near = df[(abs((df.date - date).dt.days) <= window_days) & (df.date != date) & (df.status == "laser_ok")]
     lt = [t.replace(tzinfo=None) for t in r["laser_times"]]

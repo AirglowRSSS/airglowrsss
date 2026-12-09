@@ -147,7 +147,7 @@ def results_key(store, instr, date, tag="XR"):
 
 
 def load_results(path):
-    with np.load(path, allow_pickle=True) as d:
+    with np.load(path, allow_pickle=True, encoding="latin1") as d:
         return d["FPI_Results"].reshape(-1)[0]
 
 
@@ -186,12 +186,14 @@ def reflag(store, instr, date, tag="XR", cloud_mode="baseline"):
         base = None
     thresh = cb.thresholds(base)
     nominal = _d(date)
-    FPIprocess.process_instr(
-        instr, nominal.year, nominal.timetuple().tm_yday, mysql=None, reference=None, use_npz=True,
-        sky_line_tag=tag, bw_dir=work + "/cloudsensor/", cloud_thresh=thresh, cloud_baseline=base,
-        x300_dir=stubs["x300"], results_stub=stubs["results"], madrigal_stub=stubs["madrigal"],
-        share_stub=stubs["share"], temp_plots_stub=stubs["plots"],
-        send_to_website=False, send_to_madrigal=False)
+    import contextlib, io
+    with contextlib.redirect_stdout(io.StringIO()):     # the sensor readers print every file name
+      FPIprocess.process_instr(
+          instr, nominal.year, nominal.timetuple().tm_yday, mysql=None, reference=None, use_npz=True,
+          sky_line_tag=tag, bw_dir=work + "/cloudsensor/", cloud_thresh=thresh, cloud_baseline=base,
+          x300_dir=stubs["x300"], results_stub=stubs["results"], madrigal_stub=stubs["madrigal"],
+          share_stub=stubs["share"], temp_plots_stub=stubs["plots"],
+          send_to_website=False, send_to_madrigal=False)
     new = load_results(stubs["results"] + name + ".npz")
     return {"old": load_results(store.fetch(key)), "new": new, "thresh": thresh, "baseline": base,
             "log": open(stubs["results"] + name + ".log").read(), "plots": sorted(glob.glob(stubs["plots"] + "*.png")),
