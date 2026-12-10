@@ -1209,6 +1209,7 @@ _instruments['minime05'] = {
         'bad_temperature_dates' : [(datetime.datetime(2016,6,6), datetime.datetime(2016,6,7),2)],   # Each entry is a tuple (start_date, stop_date, flag), between which data are bad. flag is a number, indicating the severity.
         'send_to_madrigal'      : True, # whether or not we should send this instrument's data to Madrigal
         'skyI_quality_thresh'   : [0.4467,0.1413], # The brightness [counts/sec] below which we raise the quality flag (for q=1 and q=2, respectively). Red only.
+        'skyI_quality_thresh_XR': [0.15, 0.05], # Same, for the XR tag: derived from 2024-26 XR data of minime05/10/11/12 (sigma_T and T scatter double below 0.15; fits fail below 0.05). See PIPELINE_ISSUES.md P2.
         'skyB_quality_thresh'   : np.inf,            # Label with q=1 for data with skyB > this number. Red and green.
         'plot_ref'              : 'laser',           # 'laser' or 'zenith'. How to generate quicklook plots (This doesn't affect what's in npz file)
         'expected_tags'         : ['XR'],
@@ -1388,6 +1389,7 @@ _instruments['minime10'] = {
         'bad_temperature_dates' : [],   # Each entry is a tuple (start_date, stop_date, flag), between which data are bad. flag is a number, indicating the severity.
         'send_to_madrigal'      : True, # whether or not we should send this instrument's data to Madrigal
         'skyI_quality_thresh'   : [0.4180, 0.1330], #The brightness [counts/sec] below which we raise the quality flag (for q=1 and q=2, respectively). Red only.
+        'skyI_quality_thresh_XR': [0.15, 0.05], # Same, for the XR tag: derived from 2024-26 XR data of minime05/10/11/12 (sigma_T and T scatter double below 0.15; fits fail below 0.05). See PIPELINE_ISSUES.md P2.
         'skyB_quality_thresh'   : 0.2,             # Label with q=1 for data with skyB > this number. Red and green.
         'plot_ref'              : 'zenith',           # 'laser' or 'zenith'. How to generate quicklook plots (This doesn't affect what's in npz file)
         'expected_tags'         : ['XG', 'XR'],
@@ -1427,6 +1429,7 @@ _instruments['minime11'] = {
         'bad_temperature_dates' : [],   # Each entry is a tuple (start_date, stop_date, flag), between which data are bad. flag is a number, indicating the severity.
         'send_to_madrigal'      : True, # whether or not we should send this instrument's data to Madrigal
         'skyI_quality_thresh'   : [0.6410, 0.2720],  #The brightness [counts/sec] below which we raise the quality flag (for q=1 and q=2, respectively). Red only.
+        'skyI_quality_thresh_XR': [0.15, 0.05], # Same, for the XR tag: derived from 2024-26 XR data of minime05/10/11/12 (sigma_T and T scatter double below 0.15; fits fail below 0.05). See PIPELINE_ISSUES.md P2.
         'skyB_quality_thresh'   : 0.2,            # Label with q=1 for data with skyB > this number. Red and green.
         'plot_ref'              : 'zenith',           # 'laser' or 'zenith'. How to generate quicklook plots (This doesn't affect what's in npz file)
         'expected_tags'         : ['XG', 'XR'],
@@ -1465,6 +1468,7 @@ _instruments['minime12'] = {
         'bad_temperature_dates' : [],   # Each entry is a tuple (start_date, stop_date, flag), between which data are bad. flag is a number, indicating the severity.
         'send_to_madrigal'      : True, # whether or not we should send this instrument's data to Madrigal
         'skyI_quality_thresh'   : [0.5560, 0.1770],  #The brightness [counts/sec] below which we raise the quality flag (for q=1 and q=2, respectively). Red only.
+        'skyI_quality_thresh_XR': [0.15, 0.05], # Same, for the XR tag: derived from 2024-26 XR data of minime05/10/11/12 (sigma_T and T scatter double below 0.15; fits fail below 0.05). See PIPELINE_ISSUES.md P2.
         'skyB_quality_thresh'   : 0.2,            # Label with q=1 for data with skyB > this number. Red and green.
         'plot_ref'              : 'zenith',           # 'laser' or 'zenith'. How to generate quicklook plots (This doesn't affect what's in npz file)
         'expected_tags'         : ['XG', 'XR'],
@@ -1863,6 +1867,26 @@ def get_instr_at(site_name, dn):
             # add it to the list
             instr_names.append(n)
     return instr_names
+
+
+# Calibration breaks that the centre test cannot see: the laser or etalon
+# changed (service, replacement, a long outage) without the fringe centre
+# moving by more than calibration_history.BREAK_PX. A laser calibration is
+# not carried across a break: a night on or after the date does not use
+# calibrations from before it, and vice versa. Centre moves and site changes
+# are detected automatically and need no entry here.
+_calibration_breaks = {
+    # Laser back after a 4-month outage (last laser 2025-07-21) with laser chi2
+    # 60-100 -> ~20 and b0 2.2 -> 1.95; the change happened during the outage.
+    'minime12': [(datetime.datetime(2025, 11, 20), 'laser behaviour changed during the 2025 outage')],
+    # Laser back after a 2-month gap (last laser 2025-08-20) with laser chi2 ~50 -> ~27.
+    'minime10': [(datetime.datetime(2025, 10, 27), 'laser behaviour changed during the 2025 gap')],
+}
+
+
+def get_calibration_breaks(instr_name):
+    """[(datetime, note), ...] of manual calibration breaks, oldest first."""
+    return sorted(_calibration_breaks.get(instr_name, []))
 
 
 def get_instr_info(instr_name, dn = datetime.datetime.now()):

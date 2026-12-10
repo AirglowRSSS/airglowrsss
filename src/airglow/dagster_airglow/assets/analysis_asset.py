@@ -50,6 +50,9 @@ class AnalysisConfig(dg.Config):
     calibration_prefix: str = calibration_history.PREFIX
     calibration_search: str = "backward"
     use_sky_center: bool = True
+    # Laser nights whose own calibration fails the history gate: two or more hard
+    # reasons -> refit with the history calibration; one -> keep the fit, T1.
+    handle_suspect_laser: bool = True
 
     @property
     def year(self) -> str:
@@ -795,6 +798,8 @@ def analyze_data(
 
                 calibration_recorded = not config.use_calibration_history
                 no_laser_calibration = "unset"   # looked up once, on the first night without a usable laser
+                laser_gate = None                # the night's laser gate, once recorded
+                suspect_refit = False            # laser calibration rejected: fit with the history instead
 
                 present_tags = find_sky_tags(fpi_dir)
                 tags_to_process, missing_lines = plan_sky_tags(present_tags, expected_tags)
@@ -835,10 +840,13 @@ def analyze_data(
                     }
 
                     try:
+                        if suspect_refit:
+                            raise BadLaserError(f"Laser calibration of {instr_name} {datestr} rejected by the history gate")
                         warning = FPIprocess.process_instr(
                             instr_name,
                             year,
                             doy,
+                            laser_gate=laser_gate,
                             mysql=mysql,
                             sky_line_tag=sky_line_tag,
                             fpi_dir=fpi_dir,
@@ -863,12 +871,43 @@ def analyze_data(
 
                         if not calibration_recorded:
                             # The laser fit does not depend on the sky line: record it once.
-                            calibration_recorded = record_calibration(
+                            rec = record_calibration(
                                 context, s3.get_client(), EnvVar("DEST_BUCKET").get_value(),
                                 os.path.join(results_stub, f"{tag_name}.npz"),
                                 instr_name, config.site, observation_date,
                                 prefix=config.calibration_prefix,
-                            ) is not None
+                            )
+                            calibration_recorded = rec is not None
+                            verdict, reasons = calibration_history.laser_verdict(rec["gate"] if rec else None)
+                            if config.handle_suspect_laser and verdict == "refit":
+                                if no_laser_calibration == "unset":
+                                    no_laser_calibration = lookup_calibration(
+                                        context, s3.get_client(), EnvVar("DEST_BUCKET").get_value(),
+                                        instr_name, config.site, observation_date,
+                                        search=config.calibration_search,
+                                        prefix=config.calibration_prefix,
+                                    )
+                                if no_laser_calibration is not None:
+                                    context.log.warning(
+                                        f"Laser calibration of {instr_name} {datestr} failed {reasons}: "
+                                        f"refitting with the calibration history")
+                                    suspect_refit = True
+                                    raise BadLaserError(f"Laser calibration rejected: {reasons}")
+                                # No history to fall back on: a suspect laser beats default_params.
+                                verdict = "flag"
+                            if config.handle_suspect_laser and verdict == "flag":
+                                # Re-flag this tag from its npz; later tags get the gate directly.
+                                context.log.warning(
+                                    f"Laser calibration of {instr_name} {datestr} failed {reasons}: temperatures T1")
+                                laser_gate = rec["gate"]
+                                warning = FPIprocess.process_instr(
+                                    instr_name, year, doy, use_npz=True, laser_gate=laser_gate,
+                                    mysql=mysql, sky_line_tag=sky_line_tag, fpi_dir=fpi_dir, bw_dir=bw_dir,
+                                    cloud_thresh=cloud_thresh, cloud_baseline=cloud_base,
+                                    send_to_madrigal=True, send_to_website=True, x300_dir=x300_dir,
+                                    results_stub=results_stub, madrigal_stub=madrigal_stub,
+                                    share_stub=share_stub, temp_plots_stub=temp_plots_stub,
+                                )
 
                         try:
                             results_path = EnvVar("RESULTS_PATH").get_value()

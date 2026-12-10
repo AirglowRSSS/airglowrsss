@@ -127,6 +127,34 @@ def _values(rec):
             "cx": rec["center"][0], "cy": rec["center"][1]}
 
 
+# Gate reasons that make a laser night's own calibration suspect. laser_chi
+# alone (a poorer fit than usual) is not one: the fit still constrains the night.
+SOFT_REASONS = ("laser_chi",)
+
+
+def laser_verdict(gate):
+    """What to do with a laser night given its gate: ('ok', []), ('flag', reasons)
+    for one hard reason (keep the laser fit, temperatures T1), or ('refit',
+    reasons) for two or more (fit with the history calibration instead)."""
+    reasons = [r for r in ((gate or {}).get("reasons") or []) if r not in SOFT_REASONS]
+    if not reasons:
+        return "ok", []
+    return ("flag" if len(reasons) == 1 else "refit"), reasons
+
+
+def manual_breaks(instrument):
+    """Manual calibration break dates (YYYYMMDD) of an instrument, from fpiinfo."""
+    if not instrument:
+        return []
+    from airglow import fpiinfo
+    return [d.strftime("%Y%m%d") for d, _ in fpiinfo.get_calibration_breaks(instrument)]
+
+
+def _break_between(breaks, a, b):
+    """True if a manual break date d has a < d <= b (a, b: YYYYMMDD)."""
+    return any(a < d <= b for d in breaks)
+
+
 def _center_dist(a, b):
     return float(np.hypot(a["center"][0] - b["center"][0], a["center"][1] - b["center"][1]))
 
@@ -142,10 +170,12 @@ def evaluate(rec, previous):
                   key=lambda p: p["date"])
     amended = None
     same_site = [p for p in prev if p.get("site") == rec["site"]]
+    breaks = manual_breaks(rec.get("instrument"))
+    manual = bool(same_site) and _break_between(breaks, same_site[-1]["date"], rec["date"])
 
     # A one-night jump that returns: the previous record was a tentative break,
     # and this record is back near the record before it.
-    if len(same_site) >= 2 and same_site[-1].get("break"):
+    if len(same_site) >= 2 and same_site[-1].get("break") and not same_site[-1].get("manual_break"):
         b, before = same_site[-1], same_site[-2]
         if _center_dist(rec, before) <= BREAK_PX < _center_dist(rec, b):
             b = dict(b, **{"break": False, "gate": {"passed": False, "reasons": ["outlier"]}})
@@ -165,7 +195,8 @@ def evaluate(rec, previous):
     if ref is None:
         ref = next((p for p in reversed(same_site) if passed(p)), None)
     site_changed = bool(prev) and prev[-1].get("site") != rec["site"]
-    rec["break"] = bool(site_changed or (ref is not None and _center_dist(rec, ref) > BREAK_PX))
+    rec["break"] = bool(site_changed or manual or (ref is not None and _center_dist(rec, ref) > BREAK_PX))
+    rec["manual_break"] = manual
     if rec["break"]:
         seg = []
 
@@ -195,7 +226,7 @@ def _days(a, b):
     return (datetime.datetime.strptime(a, "%Y%m%d") - datetime.datetime.strptime(b, "%Y%m%d")).days
 
 
-def select(records, site, date, search="backward"):
+def select(records, site, date, search="backward", instrument=None):
     """Calibration for a night without a usable laser.
 
     records: the instrument's records (any order). Only passed records at the
@@ -203,8 +234,13 @@ def select(records, site, date, search="backward"):
     'nearest' (backlog reprocessing) also later ones. A record in the night's
     own segment (no break between them) is preferred; failing that, the most
     recent earlier record, marked across_break. None if nothing qualifies.
+    Manual breaks (fpiinfo.get_calibration_breaks) count as breaks even
+    where no record falls on them.
     """
     date = _date_str(date)
+    if instrument is None:
+        instrument = next((r.get("instrument") for r in records if r), None)
+    breaks = manual_breaks(instrument)
     recs = sorted((r for r in records if r and r.get("site") == site and r.get("date") != date),
                   key=lambda r: r["date"])
     before = [r for r in recs if r["date"] < date]
@@ -214,6 +250,8 @@ def select(records, site, date, search="backward"):
         """Latest passed earlier record, and whether a break lies between it and the night."""
         crossed = False
         for r in seq:                         # newest first
+            if _break_between(breaks, r["date"], date):
+                crossed = True
             if (r.get("gate") or {}).get("passed"):
                 return r, crossed
             if r.get("break"):
@@ -223,7 +261,9 @@ def select(records, site, date, search="backward"):
     def walk_forward(seq):
         """Earliest passed later record in the night's segment."""
         for r in seq:                         # oldest first
-            if r.get("break"):
+            # a manual break record's segment starts at the break date (checked
+            # directly), which may lie before the night
+            if (r.get("break") and not r.get("manual_break")) or _break_between(breaks, date, r["date"]):
                 return None                   # a new segment starts here
             if (r.get("gate") or {}).get("passed"):
                 return r
@@ -405,7 +445,7 @@ def find_calibration(s3_client, bucket, instrument, site, date, search="backward
     n = 20
     while True:
         recs = fetch(before[:n]) + fetch(after[:n])
-        cal = select(recs, site, date, search)
+        cal = select(recs, site, date, search, instrument=instrument)
         exhausted = n >= len(before) and n >= len(after)
         # A same-segment choice cannot be beaten by records further out, except
         # that a later record could be nearer than the earlier one found so far.

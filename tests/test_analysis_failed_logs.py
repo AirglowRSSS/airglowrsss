@@ -178,3 +178,50 @@ def test_calibration_history_wiring():
     assert zen and zen[0]["calibration"] is cal and zen[0]["use_sky_center"] is True
     assert look.call_count == 1
     assert rec.call_count == 1 and rec.call_args.args[3].endswith("minime05_uao_20260407_xg.npz")
+
+
+def _suspect_run(gate, cal):
+    calls = []
+    fake = _fake_process_instr({("XR", "laser"): None, ("XR", "zenith"): None,
+                                ("XG", "laser"): None, ("XG", "zenith"): None})
+
+    def spy(*a, **kw):
+        calls.append(kw)
+        return fake(*a, **kw)
+
+    config = aa.AnalysisConfig(site="uao", observation_date="20260407", instrument_name="minime05")
+    with patch.object(aa, "download_fpi_data"), \
+         patch.object(aa, "get_instrument_info",
+                      return_value=("minime05", "uao", "20260407", "minime05_uao_20260407", ["XR", "XG"])), \
+         patch.object(aa.FPIprocess, "process_instr", side_effect=spy), \
+         patch.object(aa, "find_sky_tags", return_value=["XR", "XG"]), \
+         patch.object(aa, "record_calibration", return_value={"gate": gate, "break": False}), \
+         patch.object(aa, "lookup_calibration", return_value=cal), \
+         patch.object(aa, "DagsterErrorHandler"):
+        aa.analyze_data(_mock_context(), config, MagicMock(), MagicMock())
+    return calls
+
+
+def test_suspect_laser_two_reasons_refits_with_history():
+    cal = {"night": "20260401", "age_days": 6, "across_break": False}
+    calls = _suspect_run({"passed": False, "reasons": ["jump_a1", "jump_b0"]}, cal)
+    refs = [(c.get("sky_line_tag"), c.get("reference", "laser"), c.get("use_npz", False)) for c in calls]
+    # first tag: laser fit, then the zenith refit; second tag goes straight to the refit
+    assert refs[0][1] == "laser" and all(r[1] == "zenith" for r in refs[1:])
+    assert {r[0] for r in refs[1:]} == {"XR", "XG"}
+    assert all(c["calibration"] is cal for c in calls[1:])
+
+
+def test_suspect_laser_without_history_keeps_the_laser_fit_flagged():
+    calls = _suspect_run({"passed": False, "reasons": ["jump_a1", "jump_b0"]}, None)
+    assert all(c.get("reference", "laser") == "laser" for c in calls)
+    assert any(c.get("use_npz") for c in calls)
+
+
+def test_suspect_laser_one_reason_reflags_t1():
+    gate = {"passed": False, "reasons": ["jump_b0"]}
+    calls = _suspect_run(gate, None)
+    assert all(c.get("reference", "laser") == "laser" for c in calls)
+    reflag = [c for c in calls if c.get("use_npz")]
+    assert len(reflag) == 1 and reflag[0]["laser_gate"] is gate
+    assert calls[-1]["laser_gate"] is gate and not calls[-1].get("use_npz")

@@ -321,3 +321,47 @@ def test_no_laser_calibration_without_history_warns(monkeypatch):
     assert info["calibration_source"] == "default" and info["center_source"] == "default"
     assert log.warnings[0]["label"] == "warning:calibration_default"
     assert out["default_params"]["center"] == (255.0, 260.0)
+
+
+# ---------------------------------------------------------------------------
+# suspect laser nights and manual breaks
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("reasons, verdict", [
+    ([], "ok"), (["laser_chi"], "ok"), (["jump_b0"], "flag"),
+    (["laser_chi", "jump_cy"], "flag"), (["jump_a1", "jump_b0"], "refit"),
+    (["few_laser_images", "center_scatter"], "refit")])
+def test_laser_verdict(reasons, verdict):
+    assert ch.laser_verdict({"passed": not reasons, "reasons": reasons})[0] == verdict
+    assert ch.laser_verdict(None)[0] == "ok"
+
+
+@pytest.fixture
+def manual_break(monkeypatch):
+    monkeypatch.setattr(ch, "manual_breaks", lambda instrument: ["20250201"] if instrument == "minime05" else [])
+
+
+def test_manual_break_starts_a_segment(manual_break):
+    recs = build(stable(20, "20250101") + stable(10, "20250210"))   # gap 20-Jan .. 9-Feb, no centre move
+    assert recs["20250210"]["break"] and recs["20250210"]["manual_break"]
+    assert not any(r["break"] for d, r in recs.items() if d != "20250210")
+
+
+def test_select_respects_a_manual_break_inside_a_gap(manual_break):
+    recs = list(build(stable(20, "20250101") + stable(10, "20250210")).values())
+    before = ch.select(recs, "uao", "20250125", search="nearest")      # before the break
+    assert before["night"] == "20250120" and not before["across_break"]
+    after = ch.select(recs, "uao", "20250205", search="nearest")       # after the break, no laser yet
+    assert after["night"] == "20250210" and not after["across_break"]
+    back = ch.select(recs, "uao", "20250205", search="backward")
+    assert back["night"] == "20250120" and back["across_break"]
+    assert ch.t_flag("history", back["age_days"], back["across_break"]) == 2
+
+
+def test_fpiinfo_breaks_are_dates():
+    import datetime
+    from airglow import fpiinfo
+    for instr in ("minime10", "minime12"):
+        for d, note in fpiinfo.get_calibration_breaks(instr):
+            assert isinstance(d, datetime.datetime) and note
+    assert ch.manual_breaks("minime12") == ["20251120"]

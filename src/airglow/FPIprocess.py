@@ -348,8 +348,12 @@ def _no_laser_calibration(instrument, calibration, sky_fns, logfile, warning_log
 
 def _calibration_t_flag(FPI_Results, reference):
     """(T flag, log note) from the calibration provenance. Nights processed
-    before P10 have none: a zenith-reference night then used default_params."""
+    before P10 have none: a zenith-reference night then used default_params.
+    A laser night whose calibration failed one hard gate test is T1."""
     if FPI_Results.get('reference', reference) != 'zenith':
+        verdict, reasons = calibration_history.laser_verdict(FPI_Results.get('laser_gate'))
+        if verdict != 'ok':
+            return 1, 'laser suspect (%s)' % ', '.join(reasons)
         return 0, 'laser'
     source = FPI_Results.get('calibration_source', 'default')
     age = FPI_Results.get('calibration_age_days')
@@ -368,7 +372,7 @@ def process_instr(instr_name ,year, doy,
                   mysql:MySQLResource,
                   reference='laser', sky_line_tag='X', use_npz = False,
                   wind_err_thresh=100., temp_err_thresh=100., cloud_thresh = [-22.,-10.],
-                  cloud_baseline=None, calibration=None, use_sky_center=True,
+                  cloud_baseline=None, calibration=None, use_sky_center=True, laser_gate=None,
                   send_to_website=False, enable_share=False, send_to_madrigal=False,
                   enable_windfield_estimate=False, notify_the_humans = False,
                   fpi_dir='/home/jmakela/tmp/mango/fpi/', bw_dir='/home/jmakela/tmp/mango/templogs/cloudsensor/',
@@ -415,6 +419,9 @@ def process_instr(instr_name ,year, doy,
         use_sky_center - bool. Only with reference='zenith': find the fringe centre from
                         the night's sky images (sky_center.py) and use it when it differs
                         from the calibration's centre by more than 0.5 px.
+        laser_gate - dict or None. The calibration-history gate of this night's laser
+                     calibration ({'passed', 'reasons'}); one hard failed test makes the
+                     temperatures T1 (calibration_history.laser_verdict). Stored in the npz.
         send_to_website - bool. If True, connect to the database at Illinois and update
                           the website. This will only work if run at Illinois.
         enable_share - bool. If True, and if site['share']==True, then save a copy of the npz
@@ -869,6 +876,8 @@ def process_instr(instr_name ,year, doy,
     laser_drift = laser_is_drifting()
     if calib_info is not None:
         FPI_Results.update(calib_info)
+    if laser_gate is not None:
+        FPI_Results['laser_gate'] = laser_gate
     calib_t_flag, calib_note = _calibration_t_flag(FPI_Results, reference)
     FPI_Results['doppler_zero'] = 'laser_offset' if FPI_Results.get('reference') == 'laser' else 'zenith'
     logfile.write(datetime.datetime.now().strftime('%m/%d/%Y %H:%M:%S %p: ') + ' Quality Flag Calculation:\n')
@@ -881,6 +890,11 @@ def process_instr(instr_name ,year, doy,
     temp_quality_flag = np.zeros(len(FPI_Results['sky_times']))
     # The low-skyI (OH contamination) test applies to the red line only.
     skyI_thresh = instrument.get('skyI_quality_thresh')
+    if sky_line_tag == 'XR':
+        # XR uses its own thresholds, derived from XR data (P2). Instruments without
+        # them skip the test for XR, as before: their X-era values were never checked
+        # against XR brightnesses (on minime05/10/11/12 they flagged 28-55% of samples).
+        skyI_thresh = instrument.get('skyI_quality_thresh_XR')
     check_skyI = (sky_line_tag in RED_LINE_TAGS) and (skyI_thresh is not None)
     for ii in range(len(FPI_Results['sky_times'])): # Loop over samples
         logfile.write('\t\t%s ' % FPI_Results['sky_fns'][ii].split('/')[-1])
