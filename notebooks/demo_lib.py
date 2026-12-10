@@ -87,22 +87,36 @@ def _frac_above(summary, thresh):
     return float(c[edges >= thresh].sum() / max(c.sum(), 1))
 
 
-def cloud_table(store, site, start, end):
-    """One row per night: own clear-sky peak, the 30-file baseline used for the
-    night, old and new thresholds, and the fraction of night samples above each."""
+def _shift(date, days):
+    return (_d(date) + datetime.timedelta(days=days)).strftime("%Y%m%d")
+
+
+def cloud_table(store, site, start, end, method="seasonal"):
+    """One row per night: own clear-sky peak, the three baseline estimates
+    (raw30: plain 30-file baseline as first implemented; daily: guarded, as live
+    runs now; seasonal: the reprocessing fit), the thresholds from *method*, and
+    the fraction of night samples above the old and new thresholds.
+    Reads cloud files from 182 days before start to 182 days after end."""
     dates = _dates(start, end)
-    allsum = cloud_summaries(store, site, _dates(cb.window_dates(start)[-1], end))
+    allsum = cloud_summaries(store, site, _dates(_shift(start, -cb.SEASONAL_HALF_DAYS),
+                                                  _shift(end, cb.SEASONAL_HALF_DAYS)))
+    allsum = {d: v for d, v in allsum.items() if v}
     rows = []
     for date in dates:
         s = allsum.get(date)
-        window = [allsum.get(w) for w in cb.window_dates(date)]
-        base = cb.baseline(window)
+        raw = cb.baseline([allsum.get(w) for w in cb.window_dates(date)])
+        daily, daily_src = cb.choose_baseline(allsum, date, "daily")
+        seas, seas_src = cb.choose_baseline(allsum, date, "seasonal")
+        base, src = (seas, seas_src) if method == "seasonal" else (daily, daily_src)
         w1, w2 = cb.thresholds(base)
+        nan = lambda v: np.nan if v is None else v
         rows.append({
             "date": pd.Timestamp(date), "n": (s or {}).get("n", 0),
-            "format": (s or {}).get("sensor_format"),
-            "own_peak": cb.clear_peak(np.asarray(s["counts"], float)) if s and s.get("n", 0) > 200 else np.nan,
-            "baseline": np.nan if base is None else base, "W1": w1, "W2": w2,
+            "format": (s or {}).get("sensor_format"), "fault": bool(s) and cb.is_fault(s),
+            "own_peak": nan(cb.night_peak(s, formats=None)) if s else np.nan,
+            "raw30": nan(raw), "daily": nan(daily), "daily_source": daily_src,
+            "seasonal": nan(seas) if seas_src == "seasonal" else np.nan,
+            "baseline": nan(base), "source": src, "W1": w1, "W2": w2,
             "old_frac_W1": _frac_above(s, cb.DEFAULT_THRESH[0]), "old_frac_W2": _frac_above(s, cb.DEFAULT_THRESH[1]),
             "new_frac_W1": _frac_above(s, w1), "new_frac_W2": _frac_above(s, w2),
         })
@@ -151,12 +165,12 @@ def load_results(path):
         return d["FPI_Results"].reshape(-1)[0]
 
 
-def reflag(store, instr, date, tag="XR", cloud_mode="baseline"):
+def reflag(store, instr, date, tag="XR", cloud_mode="seasonal"):
     """Re-run process_instr(use_npz=True) on the archived npz with this branch's
     code, locally (no website, no Madrigal, no bucket writes).
 
-    cloud_mode: 'baseline' (site baseline +8/+14 from the previous 30 cloud files,
-    computed locally) or 'fixed' (-22/-10). Returns a dict with the archived
+    cloud_mode: 'seasonal' (reprocessing estimate), 'daily' (as live runs; both
+    +8/+14 above the site's clear-sky baseline, computed locally) or 'fixed' (-22/-10). Returns a dict with the archived
     ('old') and re-flagged ('new') FPI_Results, the thresholds and the log.
     """
     from airglow import FPIprocess
@@ -179,9 +193,10 @@ def reflag(store, instr, date, tag="XR", cloud_mode="baseline"):
         if p:
             os.makedirs(os.path.dirname(os.path.join(work, k)), exist_ok=True)
             shutil.copy(p, os.path.join(work, k))
-    if cloud_mode == "baseline":
-        sums = cloud_summaries(store, site, cb.window_dates(date))
-        base = cb.baseline(list(sums.values()))
+    if cloud_mode in cb.METHODS:
+        span = cb.SEASONAL_HALF_DAYS if cloud_mode == "seasonal" else 0
+        sums = cloud_summaries(store, site, _dates(_shift(date, -max(span, cb.REF_DAYS)), _shift(date, span)))
+        base, _ = cb.choose_baseline({d: v for d, v in sums.items() if v}, date, cloud_mode)
     else:
         base = None
     thresh = cb.thresholds(base)

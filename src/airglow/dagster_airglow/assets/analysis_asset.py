@@ -39,6 +39,9 @@ class AnalysisConfig(dg.Config):
     # [-22, -10] thresholds and writes no summary.
     use_cloud_baseline: bool = True
     cloud_baseline_prefix: str = cloud_baseline.SUMMARY_PREFIX
+    # 'daily' (live runs: previous 30 files, guarded) or 'seasonal' (reprocessing:
+    # seasonal fit to the nights on both sides; falls back to 'daily').
+    cloud_baseline_method: str = "daily"
     # Laser calibration history (calibration_history.py): each laser night's
     # calibration is recorded under calibration_prefix, and a night without a
     # usable laser is fitted with the closest good earlier record instead of
@@ -381,9 +384,11 @@ def prepare_cloud_thresholds(
     observation_date: str,
     local_root: str,
     prefix: str = cloud_baseline.SUMMARY_PREFIX,
-) -> tuple[Optional[float], list[float]]:
+    method: str = "daily",
+) -> tuple[Optional[float], list[float], str]:
     """Summarize and upload the night's own cloud-sensor file, then return
-    (baseline, [W1, W2]) from the previous 30 files' summaries.
+    (baseline, [W1, W2], source) from the stored summaries
+    (cloud_baseline.site_baseline; source says which estimate was used).
 
     Never raises: any problem falls back to the fixed thresholds with a warning,
     so cloud flags can never stop a night from being processed.
@@ -405,24 +410,21 @@ def prepare_cloud_thresholds(
         context.log.warning(f"Could not write the cloud baseline summary: {err}")
 
     try:
-        summaries = cloud_baseline.load_summaries(s3_client, bucket, site, observation_date, prefix)
-        base = cloud_baseline.baseline(summaries)
+        base, thresh, source = cloud_baseline.site_baseline(
+            s3_client, bucket, site, observation_date, prefix, method=method)
     except Exception as err:
         context.log.warning(f"Could not read cloud baseline summaries: {err}")
-        summaries, base = [], None
-    thresh = cloud_baseline.thresholds(base)
+        base, thresh, source = None, list(cloud_baseline.DEFAULT_THRESH), "fixed"
     if base is None:
         context.log.warning(
-            f"No cloud baseline for {site} {observation_date} ({len(summaries)} of "
-            f"{cloud_baseline.WINDOW_DAYS} summaries found, too few samples); "
-            f"using fixed thresholds {thresh}"
+            f"No cloud baseline for {site} {observation_date} (too few clear-sky "
+            f"summaries); using fixed thresholds {thresh}"
         )
     else:
         context.log.info(
-            f"Cloud baseline for {site} {observation_date}: {base:.1f} C from "
-            f"{len(summaries)} summaries; thresholds {thresh}"
+            f"Cloud baseline for {site} {observation_date}: {base:.1f} C ({source}); thresholds {thresh}"
         )
-    return base, thresh
+    return base, thresh, source
 
 
 def download_fpi_data(
@@ -788,13 +790,14 @@ def analyze_data(
                     raise
 
                 if config.use_cloud_baseline:
-                    cloud_base, cloud_thresh = prepare_cloud_thresholds(
+                    cloud_base, cloud_thresh, cloud_source = prepare_cloud_thresholds(
                         context, s3.get_client(), EnvVar("DEST_BUCKET").get_value(),
                         config.site, observation_date, instr_temp,
                         prefix=config.cloud_baseline_prefix,
+                        method=config.cloud_baseline_method,
                     )
                 else:
-                    cloud_base, cloud_thresh = None, list(cloud_baseline.DEFAULT_THRESH)
+                    cloud_base, cloud_thresh, cloud_source = None, list(cloud_baseline.DEFAULT_THRESH), "fixed"
 
                 calibration_recorded = not config.use_calibration_history
                 no_laser_calibration = "unset"   # looked up once, on the first night without a usable laser
@@ -852,7 +855,7 @@ def analyze_data(
                             fpi_dir=fpi_dir,
                             bw_dir=bw_dir,
                             cloud_thresh=cloud_thresh,
-                            cloud_baseline=cloud_base,
+                            cloud_baseline=cloud_base, cloud_baseline_source=cloud_source,
                             send_to_madrigal=True,
                             send_to_website=True,
                             x300_dir=x300_dir,
@@ -903,7 +906,7 @@ def analyze_data(
                                 warning = FPIprocess.process_instr(
                                     instr_name, year, doy, use_npz=True, laser_gate=laser_gate,
                                     mysql=mysql, sky_line_tag=sky_line_tag, fpi_dir=fpi_dir, bw_dir=bw_dir,
-                                    cloud_thresh=cloud_thresh, cloud_baseline=cloud_base,
+                                    cloud_thresh=cloud_thresh, cloud_baseline=cloud_base, cloud_baseline_source=cloud_source,
                                     send_to_madrigal=True, send_to_website=True, x300_dir=x300_dir,
                                     results_stub=results_stub, madrigal_stub=madrigal_stub,
                                     share_stub=share_stub, temp_plots_stub=temp_plots_stub,
@@ -981,7 +984,7 @@ def analyze_data(
                                 fpi_dir=fpi_dir,
                                 bw_dir=bw_dir,
                                 cloud_thresh=cloud_thresh,
-                                cloud_baseline=cloud_base,
+                                cloud_baseline=cloud_base, cloud_baseline_source=cloud_source,
                                 send_to_madrigal=True,
                                 send_to_website=True,
                                 x300_dir=x300_dir,

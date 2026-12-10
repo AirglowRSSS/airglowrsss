@@ -10,9 +10,24 @@ site's recent clear-sky level:
     cloudy a little  : reading > baseline + 8 C   (W1T1)
     cloudy           : reading > baseline + 14 C  (W2T1)
 
-where baseline is the clear-sky peak of the night-time readings in the site's
-previous 30 cloud-sensor files (SkyAlert sites only for now; see
-VALIDATED_FORMATS). FPI precision (sigma_T, skyI) is unaffected
+where baseline is the site's clear-sky level, found one of two ways:
+
+- daily ('daily', live runs): the clear-sky peak of the night-time readings in
+  the site's previous 30 cloud-sensor files, checked against a reference (the
+  25th percentile of the nightly clear-sky peaks of the previous 90 files).
+  A 30-file baseline more than MAX_JUMP_C above the reference, or above
+  MAX_BASELINE_C, is replaced by the reference; with neither, the fixed
+  thresholds apply. This stops a run of cloudy nights or a failing sensor
+  from dragging the baseline up to the cloud level.
+- seasonal ('seasonal', reprocessing): a lower-envelope fit of a constant, a
+  linear drift and an annual harmonic to the nightly clear-sky peaks within
+  +-SEASONAL_HALF_DAYS of the night (cloudy nights clipped). It needs nights
+  on both sides, so live runs cannot use it; where it cannot be fitted the
+  daily method is used.
+
+Nights where the sky reads near the ambient temperature all night (a failed,
+iced or snow-covered sensor) are left out of both. SkyAlert sites only for
+now; see VALIDATED_FORMATS. FPI precision (sigma_T, skyI) is unaffected
 up to +8 and degrades strongly above +13 (validation in PIPELINE_ISSUES.md P3).
 
 Storage: one small JSON summary per cloud-sensor file (a histogram of its
@@ -45,6 +60,24 @@ SMOOTH_SIGMA_BINS = 1.5    # 0.75 C
 # until checked; their summaries are still written so they can be enabled.
 VALIDATED_FORMATS = ('SA Ethernet format', 'Sky Alert format')
 PEAK_MIN_FRACTION = 0.3    # coldest local maximum holding >= 30% of the highest
+
+
+# A summary is a sensor fault (sky ~ ambient) when most readings are this warm.
+FAULT_ABOVE_C = -3.0
+FAULT_FRACTION = 0.8
+MIN_NIGHT_SAMPLES = 200    # for a night's own clear-sky peak
+MAX_BASELINE_C = -10.0     # a clear-sky baseline is never warmer than this
+# daily method: reference check
+REF_DAYS = 90
+REF_PERCENTILE = 25
+REF_MIN_NIGHTS = 10
+MAX_JUMP_C = 6.0
+# seasonal method
+SEASONAL_HALF_DAYS = 182
+SEASONAL_MIN_NIGHTS = 30
+SEASONAL_MIN_SIDE_DAYS = 60   # nights at least this far before and after
+SEASONAL_CLIP_C = 3.0         # nights more than this above the fit are cloudy
+METHODS = ("daily", "seasonal")
 
 
 def summary_key(site, date, prefix=SUMMARY_PREFIX):
@@ -132,17 +165,38 @@ def clear_peak(counts):
     return None
 
 
+def _usable(s, formats):
+    if not s or s.get("version") != SUMMARY_VERSION or len(s.get("counts", [])) != N_BINS:
+        return False
+    return formats is None or s.get("sensor_format") in formats
+
+
+def is_fault(summary):
+    """True if the sky read near the ambient temperature nearly all night."""
+    c = np.asarray(summary.get("counts", []), float)
+    if c.sum() <= 0:
+        return False
+    lower_edges = BIN_LO + BIN_WIDTH * np.arange(len(c))
+    return c[lower_edges >= FAULT_ABOVE_C].sum() / c.sum() > FAULT_FRACTION
+
+
+def night_peak(summary, formats=VALIDATED_FORMATS):
+    """The clear-sky peak of one night's own readings, or None."""
+    if not _usable(summary, formats) or summary.get("n", 0) < MIN_NIGHT_SAMPLES or is_fault(summary):
+        return None
+    return clear_peak(summary["counts"])
+
+
 def baseline(summaries, min_samples=MIN_SAMPLES, formats=VALIDATED_FORMATS):
     """Clear-sky baseline from summaries (already restricted to the window), or None.
 
-    Only summaries from a sensor format in *formats* count (None: any format).
+    Only summaries from a sensor format in *formats* count (None: any format);
+    sensor-fault nights do not count.
     """
     total = np.zeros(N_BINS)
     n = 0
     for s in summaries:
-        if not s or s.get("version") != SUMMARY_VERSION or len(s.get("counts", [])) != N_BINS:
-            continue
-        if formats is not None and s.get("sensor_format") not in formats:
+        if not _usable(s, formats) or is_fault(s):
             continue
         total += np.asarray(s["counts"], float)
         n += s.get("n", 0)
@@ -156,6 +210,58 @@ def window_dates(observation_date, window_days=WINDOW_DAYS):
     The night's own file is not included, as in the validation."""
     d0 = datetime.datetime.strptime(observation_date, "%Y%m%d").date()
     return [(d0 - datetime.timedelta(days=i)).strftime("%Y%m%d") for i in range(1, window_days + 1)]
+
+
+def guarded_baseline(window, recent, formats=VALIDATED_FORMATS):
+    """Daily method. window: summaries of the previous WINDOW_DAYS files;
+    recent: those of the previous REF_DAYS (a superset). Returns
+    (baseline or None, source): source is 'window', 'reference' or 'fixed'."""
+    base = baseline(window, formats=formats)
+    peaks = [p for p in (night_peak(s, formats) for s in recent) if p is not None]
+    ref = float(np.percentile(peaks, REF_PERCENTILE)) if len(peaks) >= REF_MIN_NIGHTS else None
+    if base is not None and base <= MAX_BASELINE_C and (ref is None or base <= ref + MAX_JUMP_C):
+        return base, "window"
+    if ref is not None and ref <= MAX_BASELINE_C:
+        return ref, "reference"
+    return None, "fixed"
+
+
+def seasonal_fit(peaks, date, half_days=SEASONAL_HALF_DAYS):
+    """Seasonal method. peaks: {YYYYMMDD: nightly clear-sky peak}. The
+    lower-envelope fit of a + b*t + c*cos + d*sin (annual) to the peaks within
+    +-half_days of date, evaluated at date; None if the nights do not cover
+    both sides or the fit is implausible."""
+    d0 = datetime.datetime.strptime(date, "%Y%m%d")
+    t, y = [], []
+    for d, p in peaks.items():
+        if p is None:
+            continue
+        dt = (datetime.datetime.strptime(d, "%Y%m%d") - d0).days
+        if abs(dt) <= half_days:
+            t.append(dt)
+            y.append(p)
+    t, y = np.asarray(t, float), np.asarray(y, float)
+    if len(t) < SEASONAL_MIN_NIGHTS or t.min() > -SEASONAL_MIN_SIDE_DAYS or t.max() < SEASONAL_MIN_SIDE_DAYS:
+        return None
+    w = 2 * np.pi / 365.25
+    doy0 = d0.timetuple().tm_yday
+    X = np.c_[np.ones_like(t), t / 365.25, np.cos(w * (t + doy0)), np.sin(w * (t + doy0))]
+    keep = np.ones(len(t), bool)
+    beta = None
+    for _ in range(10):
+        if keep.sum() < SEASONAL_MIN_NIGHTS // 2:
+            return None
+        beta = np.linalg.lstsq(X[keep], y[keep], rcond=None)[0]
+        r = y - X @ beta
+        sd = 1.4826 * np.median(np.abs(r[keep]))
+        new = (r < SEASONAL_CLIP_C) & (r > -max(3 * sd, 3.0))
+        if (new == keep).all():
+            break
+        keep = new
+    value = float(beta[0] + beta[2] * np.cos(w * doy0) + beta[3] * np.sin(w * doy0))   # the fit at t = 0
+    if not np.isfinite(value) or value > MAX_BASELINE_C or value < y[keep].min() - 5:
+        return None
+    return value
 
 
 def thresholds(base):
@@ -196,8 +302,55 @@ def upload_summary(s3_client, bucket, summary, prefix=SUMMARY_PREFIX):
     return key
 
 
-def site_baseline(s3_client, bucket, site, observation_date, prefix=SUMMARY_PREFIX):
-    """(baseline or None, [W1, W2], number of summaries used) for one night."""
-    summaries = load_summaries(s3_client, bucket, site, observation_date, prefix)
-    base = baseline(summaries)
-    return base, thresholds(base), len(summaries)
+_cache = {}
+
+
+def _get_summary(s3_client, bucket, site, date, prefix, cache=False):
+    """One stored summary or None. With cache, kept for the life of the process:
+    reprocessing reads the same dates for many nights. Live runs do not cache,
+    since summaries appear as nights are processed."""
+    k = (bucket, prefix, site, date)
+    if cache and k in _cache:
+        return _cache[k]
+    try:
+        obj = s3_client.get_object(Bucket=bucket, Key=summary_key(site, date, prefix))
+        value = json.loads(obj["Body"].read())
+    except Exception as err:
+        if not _is_missing(err):
+            raise
+        value = None
+    if cache:
+        _cache[k] = value
+    return value
+
+
+def _dates_around(observation_date, before, after):
+    d0 = datetime.datetime.strptime(observation_date, "%Y%m%d").date()
+    return [(d0 + datetime.timedelta(days=i)).strftime("%Y%m%d") for i in range(-before, after + 1) if i]
+
+
+def choose_baseline(summaries, observation_date, method="daily"):
+    """(baseline or None, source) from {YYYYMMDD: summary or None} around the
+    night. source: 'seasonal', 'window', 'reference' or 'fixed'."""
+    if method not in METHODS:
+        raise ValueError(f"unknown cloud baseline method {method!r}; use one of {METHODS}")
+    if method == "seasonal":
+        peaks = {d: night_peak(s) for d, s in summaries.items() if s}
+        value = seasonal_fit(peaks, observation_date)
+        if value is not None:
+            return value, "seasonal"
+    window = [summaries.get(d) for d in window_dates(observation_date)]
+    recent = [summaries.get(d) for d in window_dates(observation_date, REF_DAYS)]
+    return guarded_baseline([s for s in window if s], [s for s in recent if s])
+
+
+def site_baseline(s3_client, bucket, site, observation_date, prefix=SUMMARY_PREFIX, method="daily",
+                  cache=False):
+    """(baseline or None, [W1, W2], source) for one night; see choose_baseline."""
+    if method == "seasonal":
+        dates = _dates_around(observation_date, SEASONAL_HALF_DAYS, SEASONAL_HALF_DAYS)
+    else:
+        dates = window_dates(observation_date, REF_DAYS)
+    summaries = {d: _get_summary(s3_client, bucket, site, d, prefix, cache) for d in dates}
+    base, source = choose_baseline(summaries, observation_date, method)
+    return base, thresholds(base), source

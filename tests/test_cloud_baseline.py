@@ -103,8 +103,8 @@ def test_load_summaries_and_site_baseline():
     for d in cb.window_dates('20250301')[::3]:      # 10 of 30 dates present
         cb.upload_summary(s3, 'b', _sa(cb.make_summary('uao', d, _samples(n_clear=300, n_cloudy=300))))
     cb.upload_summary(s3, 'b', cb.make_summary('uao', '20250301', _samples(clear=0.0)))  # own night: not used
-    base, thresh, n = cb.site_baseline(s3, 'b', 'uao', '20250301')
-    assert n == 10
+    base, thresh, source = cb.site_baseline(s3, 'b', 'uao', '20250301')
+    assert source == 'window'
     assert abs(base - (-30.0)) < 0.75
     assert thresh == [base + 8, base + 14]
 
@@ -131,7 +131,7 @@ def test_prepare_cloud_thresholds_uploads_own_summary_and_uses_window(tmp_path):
         cb.upload_summary(s3, 'b', _sa(cb.make_summary('uao', d, _samples(clear=-32.0, n_clear=100, n_cloudy=50))))
     _write_skyalert(tmp_path / 'cloudsensor/uao/2025/Cloud_uao_20250115.txt', '20250115', [-31.0] * 240)
     ctx = MagicMock()
-    base, thresh = aa.prepare_cloud_thresholds(ctx, s3, 'b', 'uao', '20250115', str(tmp_path))
+    base, thresh, source = aa.prepare_cloud_thresholds(ctx, s3, 'b', 'uao', '20250115', str(tmp_path))
     assert abs(base - (-32.0)) < 0.75
     assert thresh == [base + 8, base + 14]
     own = json.loads(s3.store['cloudsensor_baseline/uao/2025/Cloud_uao_20250115.json'])
@@ -141,7 +141,7 @@ def test_prepare_cloud_thresholds_uploads_own_summary_and_uses_window(tmp_path):
 def test_prepare_cloud_thresholds_falls_back_without_history(tmp_path):
     from airglow.dagster_airglow.assets import analysis_asset as aa
     ctx = MagicMock()
-    base, thresh = aa.prepare_cloud_thresholds(ctx, FakeS3(), 'b', 'uao', '20250115', str(tmp_path))
+    base, thresh, source = aa.prepare_cloud_thresholds(ctx, FakeS3(), 'b', 'uao', '20250115', str(tmp_path))
     assert base is None and thresh == [-22.0, -10.0]
     ctx.log.warning.assert_called_once()
 
@@ -152,7 +152,7 @@ def test_prepare_cloud_thresholds_never_raises(tmp_path):
     s3.get_object.side_effect = RuntimeError('network down')
     s3.put_object.side_effect = RuntimeError('network down')
     _write_skyalert(tmp_path / 'cloudsensor/uao/2025/Cloud_uao_20250115.txt', '20250115', [-31.0] * 240)
-    base, thresh = aa.prepare_cloud_thresholds(MagicMock(), s3, 'b', 'uao', '20250115', str(tmp_path))
+    base, thresh, source = aa.prepare_cloud_thresholds(MagicMock(), s3, 'b', 'uao', '20250115', str(tmp_path))
     assert base is None and thresh == [-22.0, -10.0]
 
 
@@ -169,8 +169,61 @@ def test_analyze_data_passes_thresholds_to_process_instr():
          patch.object(aa, 'get_instrument_info',
                       return_value=('minime05', 'uao', '20250115', 'minime05_uao_20250115', ['XR'])), \
          patch.object(aa, 'find_sky_tags', return_value=['XR']), \
-         patch.object(aa, 'prepare_cloud_thresholds', return_value=(-32.0, [-24.0, -18.0])), \
+         patch.object(aa, 'prepare_cloud_thresholds', return_value=(-32.0, [-24.0, -18.0], 'window')), \
          patch.object(aa.FPIprocess, 'process_instr', side_effect=fake_process_instr), \
          patch.object(aa, 'DagsterErrorHandler'):
         aa.analyze_data(MagicMock(), config, MagicMock(), MagicMock())
     assert seen == [([-24.0, -18.0], -32.0)]
+
+
+# ---------------------------------------------------------------------------
+# guarded daily baseline and seasonal fit
+# ---------------------------------------------------------------------------
+
+def _night(date, clear, n_clear=300, n_cloudy=0, cloudy=-5.0):
+    return _sa(cb.make_summary('uao', date, _samples(clear=clear, n_clear=n_clear, n_cloudy=n_cloudy, cloudy=cloudy)))
+
+
+def _days(start, n):
+    d0 = datetime.datetime.strptime(start, '%Y%m%d')
+    return [(d0 + datetime.timedelta(days=i)).strftime('%Y%m%d') for i in range(n)]
+
+
+def test_fault_nights_are_ignored():
+    fault = _night('20250101', clear=-1.0)
+    assert cb.is_fault(fault) and cb.night_peak(fault) is None
+    assert not cb.is_fault(_night('20250101', clear=-30.0))
+    assert cb.baseline([fault] * 10) is None
+
+
+def test_guarded_baseline_rejects_a_cloudy_run():
+    clear = [_night(d, -32.0) for d in _days('20250101', 60)]
+    cloudy = [_night(d, -15.0) for d in _days('20250302', 30)]       # last 30 nights all cloudy
+    base, source = cb.guarded_baseline(cloudy, clear + cloudy)
+    assert source == 'reference' and base < -25
+    base, source = cb.guarded_baseline(clear[-30:], clear)
+    assert source == 'window' and abs(base + 32) < 0.75
+
+
+def test_guarded_baseline_never_warmer_than_the_cap():
+    warm = [_night(d, -8.0) for d in _days('20250101', 90)]
+    assert cb.guarded_baseline(warm[-30:], warm) == (None, 'fixed')
+
+
+def test_seasonal_fit_follows_the_season_and_ignores_cloudy_nights():
+    import math
+    days = _days('20240101', 730)
+    truth = {d: -30 + 6 * math.cos(2 * math.pi * i / 365.25) + 1.5 * i / 365.25 for i, d in enumerate(days)}
+    peaks = {d: (v + (12 if i % 4 == 0 else 0)) for i, (d, v) in enumerate(truth.items())}   # 1 night in 4 cloudy
+    for d in ('20240701', '20250101', '20250415'):
+        assert abs(cb.seasonal_fit(peaks, d) - truth[d]) < 1.0
+    assert cb.seasonal_fit(peaks, days[-10]) is None        # no nights after: cannot fit
+
+
+def test_choose_baseline_seasonal_falls_back_to_daily():
+    sums = {d: _night(d, -30.0) for d in _days('20250101', 150)}     # to 2025-05-30
+    assert cb.choose_baseline(sums, '20250525', 'seasonal')[1] == 'window'
+    base, source = cb.choose_baseline(sums, '20250315', 'seasonal')
+    assert source == 'seasonal' and abs(base + 30) < 0.75
+    with pytest.raises(ValueError):
+        cb.choose_baseline(sums, '20250301', 'nope')

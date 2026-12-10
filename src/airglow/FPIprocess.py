@@ -372,7 +372,7 @@ def process_instr(instr_name ,year, doy,
                   mysql:MySQLResource,
                   reference='laser', sky_line_tag='X', use_npz = False,
                   wind_err_thresh=100., temp_err_thresh=100., cloud_thresh = [-22.,-10.],
-                  cloud_baseline=None, calibration=None, use_sky_center=True, laser_gate=None,
+                  cloud_baseline=None, cloud_baseline_source=None, calibration=None, use_sky_center=True, laser_gate=None,
                   send_to_website=False, enable_share=False, send_to_madrigal=False,
                   enable_windfield_estimate=False, notify_the_humans = False,
                   fpi_dir='/home/jmakela/tmp/mango/fpi/', bw_dir='/home/jmakela/tmp/mango/templogs/cloudsensor/',
@@ -971,6 +971,8 @@ def process_instr(instr_name ,year, doy,
     # Record the cloud thresholds used for the quality flags
     FPI_Results['cloud_thresh'] = [float(cloud_thresh[0]), float(cloud_thresh[1])]
     FPI_Results['cloud_baseline'] = None if cloud_baseline is None else float(cloud_baseline)
+    if cloud_baseline_source is not None or 'cloud_baseline_source' not in FPI_Results:
+        FPI_Results['cloud_baseline_source'] = cloud_baseline_source
 
     # Save the results
     # this transition is temporal. Deals with cloud filesystem. It will be erased in the future.
