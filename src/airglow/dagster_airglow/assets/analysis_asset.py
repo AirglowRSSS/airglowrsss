@@ -504,10 +504,10 @@ def upload_results(
     s3: S3ResourceNCSA,
     local_dir: str,
     object_prefix: str,
-    results_prefix: Optional[str] = None,
+    backup_prefix: Optional[str] = None,
 ):
-    """Upload the results to cloud storage. With results_prefix (the results
-    root, e.g. 'results'), existing .npz/.log objects are first backed up
+    """Upload the results to cloud storage. With backup_prefix (the root the
+    files go under, e.g. 'results'), existing .npz/.log/.png objects are first backed up
     (processing_version.backup_before_upload); if that fails nothing is uploaded."""
     if not os.path.exists(local_dir):
         context.log.info(f"Local directory {local_dir} does not exist.")
@@ -524,11 +524,11 @@ def upload_results(
 
     uploaded_files = []
 
-    if results_prefix:
+    if backup_prefix:
         keys = [object_prefix + os.path.relpath(os.path.join(r, f), local_dir)
                 for r, _, fs in os.walk(local_dir) for f in fs]
         processing_version.backup_before_upload(
-            s3_client, bucket_name, keys, results_prefix, log=context.log.info)
+            s3_client, bucket_name, keys, backup_prefix, log=context.log.info)
 
     # Walk through the directory
     for root, dirs, files in os.walk(local_dir):
@@ -926,12 +926,13 @@ def analyze_data(
                             results_path = EnvVar("RESULTS_PATH").get_value()
                             upload_results(
                                 context, s3, results_stub, f"{results_path}/{year}",
-                                results_prefix=results_path,
+                                backup_prefix=results_path,
                             )
 
                             summary_path = EnvVar("SUMMARY_IMAGES_PATH").get_value()
                             upload_results(
-                                context, s3, temp_plots_stub, f"{summary_path}/{year}"
+                                context, s3, temp_plots_stub, f"{summary_path}/{year}",
+                                backup_prefix=summary_path,
                             )
 
                             madrigal_path = EnvVar("MADRIGAL_PATH").get_value()
@@ -1016,12 +1017,13 @@ def analyze_data(
                                 results_path = EnvVar("RESULTS_PATH").get_value()
                                 upload_results(
                                     context, s3, results_stub, f"{results_path}/{year}",
-                                    results_prefix=results_path,
+                                    backup_prefix=results_path,
                                 )
 
                                 summary_path = EnvVar("SUMMARY_IMAGES_PATH").get_value()
                                 upload_results(
-                                    context, s3, temp_plots_stub, f"{summary_path}/{year}"
+                                    context, s3, temp_plots_stub, f"{summary_path}/{year}",
+                                    backup_prefix=summary_path,
                                 )
 
                                 madrigal_path = EnvVar("MADRIGAL_PATH").get_value()

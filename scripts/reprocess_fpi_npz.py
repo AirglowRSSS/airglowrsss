@@ -155,9 +155,9 @@ def download_existing_npz_and_log(s3, bucket, results_path, year, base, tag, res
     )
 
 
-def upload_directory(s3, bucket, local_dir, object_prefix, logger, results_prefix=None):
+def upload_directory(s3, bucket, local_dir, object_prefix, logger, backup_prefix=None):
     """Uploads every file under local_dir to s3://{bucket}/{object_prefix}/.
-    With results_prefix, existing .npz/.log objects are backed up first
+    With backup_prefix, existing .npz/.log/.png objects are backed up first
     (processing_version.backup_before_upload); if that fails nothing is uploaded."""
     if not os.path.exists(local_dir):
         return []
@@ -165,10 +165,10 @@ def upload_directory(s3, bucket, local_dir, object_prefix, logger, results_prefi
         object_prefix += "/"
     s3_client = s3.get_client()
     uploaded = []
-    if results_prefix:
+    if backup_prefix:
         keys = [object_prefix + os.path.relpath(os.path.join(r, f), local_dir)
                 for r, _, fs in os.walk(local_dir) for f in fs]
-        processing_version.backup_before_upload(s3_client, bucket, keys, results_prefix, log=logger.info)
+        processing_version.backup_before_upload(s3_client, bucket, keys, backup_prefix, log=logger.info)
     for root, _, files in os.walk(local_dir):
         for file in files:
             local_path = os.path.join(root, file)
@@ -252,8 +252,9 @@ def reprocess_one(
         )
 
         upload_directory(s3, bucket, results_stub, f"{results_path}/{year}", logger,
-                         results_prefix=results_path)
-        upload_directory(s3, bucket, temp_plots_stub, f"{summary_path}/{year}", logger)
+                         backup_prefix=results_path)
+        upload_directory(s3, bucket, temp_plots_stub, f"{summary_path}/{year}", logger,
+                         backup_prefix=summary_path)
         upload_directory(s3, bucket, madrigal_stub, f"{madrigal_path}/{year}", logger)
 
     return warning

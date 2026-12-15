@@ -8,14 +8,18 @@ Every npz written by process_instr carries
 where mode is 'fit' (images fitted) or 'reflag' (flags recomputed from a saved
 npz). Results written before versioning are version LEGACY_VERSION ('1').
 
-Uploaded results also carry the version as object metadata
-(x-amz-meta-processing-version), so it can be read with a HEAD request.
+Uploaded results and summary images also carry the version as object
+metadata (x-amz-meta-processing-version), so it can be read with a HEAD request.
 
-Before a results file (.npz or .log) is overwritten in the bucket, the
-existing object is copied (server side) to
-    {results_prefix}_previous/v{old version}/{rest of the key}
-e.g. results/2025/minime05_uao_20250303_xr.npz ->
-     results_previous/v1/2025/minime05_uao_20250303_xr.npz
+Before a results file (.npz, .log) or summary image (.png) is overwritten in
+the bucket, the existing object is copied (server side) to
+    {backup_prefix}_previous/v{old version}/{rest of the key}
+where backup_prefix is the root it was uploaded under, e.g.
+    results/2025/minime05_uao_20250303_xr.npz ->
+        results_previous/v1/2025/minime05_uao_20250303_xr.npz
+    SummaryImages/2025/minime05_uao_20250303_xr_temperature.png ->
+        SummaryImages_previous/v1/2025/minime05_uao_20250303_xr_temperature.png
+A .log is filed under the version of its .npz; a .png under its own.
 An existing backup is never overwritten, so the first copy of each version is
 kept however often a night is reprocessed. If a backup fails, the upload must
 not go ahead.
@@ -27,7 +31,7 @@ import subprocess
 PROCESSING_VERSION = "2.0"
 LEGACY_VERSION = "1"
 METADATA_KEY = "processing-version"
-BACKUP_SUFFIXES = (".npz", ".log")
+BACKUP_SUFFIXES = (".npz", ".log", ".png")
 
 _commit = "unset"
 
@@ -64,18 +68,18 @@ def version_of(fpi_results):
 
 
 def upload_extra_args(key):
-    """ExtraArgs for upload_file: the version as metadata on results files."""
+    """ExtraArgs for upload_file: the version as metadata on results files and images."""
     if key.endswith(BACKUP_SUFFIXES):
         return {"Metadata": {METADATA_KEY: PROCESSING_VERSION}}
     return None
 
 
-def backup_key(key, results_prefix, version):
+def backup_key(key, backup_prefix, version):
     """results/2025/x.npz -> results_previous/v1/2025/x.npz"""
-    results_prefix = results_prefix.rstrip("/")
-    if not key.startswith(results_prefix + "/"):
-        raise ValueError(f"{key} is not under {results_prefix}/")
-    return f"{results_prefix}_previous/v{version}/{key[len(results_prefix) + 1:]}"
+    backup_prefix = backup_prefix.rstrip("/")
+    if not key.startswith(backup_prefix + "/"):
+        raise ValueError(f"{key} is not under {backup_prefix}/")
+    return f"{backup_prefix}_previous/v{version}/{key[len(backup_prefix) + 1:]}"
 
 
 def _missing(err):
@@ -96,10 +100,10 @@ def _stem(key):
     return os.path.splitext(key)[0]
 
 
-def backup_before_upload(s3_client, bucket, keys, results_prefix, log=None):
-    """Copy the existing objects among *keys* (.npz/.log only) to their backup
-    location before they are overwritten. A log is filed under the version of
-    the npz it belongs to. Returns [(key, backup key)] of the copies made.
+def backup_before_upload(s3_client, bucket, keys, backup_prefix, log=None):
+    """Copy the existing objects among *keys* (.npz/.log/.png only) to their
+    backup location before they are overwritten. A log is filed under the
+    version of the npz it belongs to, anything else under its own. Returns [(key, backup key)] of the copies made.
     Raises on any error other than a missing object."""
     keys = [k for k in keys if k.endswith(BACKUP_SUFFIXES)]
     heads = {k: _head(s3_client, bucket, k) for k in keys}
@@ -112,6 +116,8 @@ def backup_before_upload(s3_client, bucket, keys, results_prefix, log=None):
         own = (h.get("Metadata") or {}).get(METADATA_KEY)
         if k.endswith(".npz"):
             versions[_stem(k)] = own or LEGACY_VERSION
+        elif not k.endswith(".log"):
+            versions[k] = own or LEGACY_VERSION
         elif _stem(k) not in versions:
             npz = _head(s3_client, bucket, _stem(k) + ".npz")
             versions[_stem(k)] = own or ((npz or {}).get("Metadata") or {}).get(METADATA_KEY) or LEGACY_VERSION
@@ -119,7 +125,7 @@ def backup_before_upload(s3_client, bucket, keys, results_prefix, log=None):
     for k in keys:
         if heads[k] is None:
             continue
-        dest = backup_key(k, results_prefix, versions[_stem(k)])
+        dest = backup_key(k, backup_prefix, versions[_stem(k)] if k.endswith((".npz", ".log")) else versions[k])
         if _head(s3_client, bucket, dest) is not None:
             if log:
                 log(f"Backup {dest} already exists; kept")

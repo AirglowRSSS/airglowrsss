@@ -35,7 +35,7 @@ def test_backup_key():
 
 def test_legacy_results_go_to_v1_and_new_nights_need_no_backup():
     s3 = FakeS3({NPZ: ("old", {}), LOG: ("old log", {})})
-    keys = [NPZ, LOG, "results/2025/minime05_uao_20250304_xr.npz", "results/2025/plot.png"]
+    keys = [NPZ, LOG, "results/2025/minime05_uao_20250304_xr.npz", "results/2025/notes.txt"]
     done = pv.backup_before_upload(s3, "b", keys, "results")
     assert sorted(d for _, d in done) == [
         "results_previous/v1/2025/minime05_uao_20250303_xr.log",
@@ -74,7 +74,8 @@ def test_stamp_appends_history():
 
 def test_upload_extra_args():
     assert pv.upload_extra_args(NPZ) == {"Metadata": {pv.METADATA_KEY: pv.PROCESSING_VERSION}}
-    assert pv.upload_extra_args("summary_images/2025/x.png") is None
+    assert pv.upload_extra_args("SummaryImages/2025/x.png") == {"Metadata": {pv.METADATA_KEY: pv.PROCESSING_VERSION}}
+    assert pv.upload_extra_args("madrigal/2025/x.txt") is None
 
 
 def test_mark_figure_writes_the_version():
@@ -97,3 +98,12 @@ def test_skyI_thresholds_follow_the_line():
     assert fn.skyI_thresholds({"skyI_quality_thresh": [0.45, 0.14]}, "XR") is None
     import math
     assert all(math.isnan(v) for v in fn.skyI_plot_thresholds(inst, "XG"))
+
+
+def test_images_are_backed_up_under_their_own_version():
+    png = "SummaryImages/2025/minime05_uao_20250303_xr_temperature.png"
+    png2 = "SummaryImages/2025/minime05_uao_20250304_xr_winds.png"
+    s3 = FakeS3({png: ("old", {}), png2: ("v2", {pv.METADATA_KEY: "2.0"})})
+    done = dict(pv.backup_before_upload(s3, "b", [png, png2], "SummaryImages"))
+    assert done[png] == "SummaryImages_previous/v1/2025/minime05_uao_20250303_xr_temperature.png"
+    assert done[png2] == "SummaryImages_previous/v2.0/2025/minime05_uao_20250304_xr_winds.png"
