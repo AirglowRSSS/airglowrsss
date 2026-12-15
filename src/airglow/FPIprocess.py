@@ -908,7 +908,9 @@ def process_instr(instr_name ,year, doy,
             t_flag = 1
             w_flag = 1
             logfile.write('[skyB high W1T1] ')
-        if (reference == 'zenith'): # Zenith zero: vertical wind forced to zero
+        # Zenith zero: vertical wind forced to zero. The npz's own reference: a
+        # re-flag cannot change how the winds were referenced.
+        if FPI_Results.get('reference', reference) == 'zenith':
             w_flag = 1
             logfile.write('[zen ref W1] ')
         if laser_drift:

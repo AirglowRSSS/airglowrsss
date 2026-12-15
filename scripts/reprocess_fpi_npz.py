@@ -330,7 +330,9 @@ def parse_args():
     parser.add_argument("-d", "--doys", required=True, help="Day(s) of year, e.g. '185' or '180-190' or '180,182,185-187'")
     parser.add_argument("-i", "--instruments", required=True, help="Comma-separated instrument names, e.g. 'minime12,minime05'")
     parser.add_argument("-t", "--tags", default="XG,XR", help="Comma-separated sky_line_tag values (default: XG,XR)")
-    parser.add_argument("-r", "--reference", default="zenith", choices=["zenith", "laser"], help="Doppler reference (default: zenith)")
+    parser.add_argument("-r", "--reference", default="stored", choices=["stored", "zenith", "laser"],
+                        help="Doppler reference label for the re-flag (default: stored, the one the npz was "
+                             "fitted with; the winds themselves come from the npz either way)")
     parser.add_argument("--enable-windfield-estimate", action="store_true", help="Pass enable_windfield_estimate=True to process_instr")
     parser.add_argument("--no-send-to-website", action="store_true", help="Do not update the website database")
     parser.add_argument("-e", "--env", default=".env", help="Path to .env file (default: .env)")
@@ -395,7 +397,8 @@ def main():
                     try:
                         warning = reprocess_one(
                             s3, bucket, mysql, results_path, summary_path, madrigal_path,
-                            site, year, doy, instr_name, tag, args.reference,
+                            site, year, doy, instr_name, tag,
+                            None if args.reference == "stored" else args.reference,
                             args.enable_windfield_estimate, send_to_website, logger,
                             use_cloud_baseline=not args.fixed_cloud_thresh,
                             cloud_method=args.cloud_baseline,
