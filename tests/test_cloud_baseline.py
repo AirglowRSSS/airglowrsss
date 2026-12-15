@@ -227,3 +227,12 @@ def test_choose_baseline_seasonal_falls_back_to_daily():
     assert source == 'seasonal' and abs(base + 30) < 0.75
     with pytest.raises(ValueError):
         cb.choose_baseline(sums, '20250301', 'nope')
+
+
+def test_low_uses_the_stiffer_seasonal_fit(monkeypatch):
+    seen = []
+    monkeypatch.setattr(cb, 'seasonal_fit', lambda peaks, date, low_clip_sd=3.0: seen.append(low_clip_sd) or -30.0)
+    for site in ('low', 'uao'):
+        sums = {d: dict(_night(d, -30.0), site=site) for d in _days('20250101', 10)}
+        cb.choose_baseline(sums, '20250105', 'seasonal')
+    assert seen == [2.0, 3.0]

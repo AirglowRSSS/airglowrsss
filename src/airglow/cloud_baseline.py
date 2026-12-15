@@ -77,6 +77,11 @@ SEASONAL_HALF_DAYS = 182
 SEASONAL_MIN_NIGHTS = 30
 SEASONAL_MIN_SIDE_DAYS = 60   # nights at least this far before and after
 SEASONAL_CLIP_C = 3.0         # nights more than this above the fit are cloudy
+SEASONAL_LOW_CLIP_SD = 3.0    # nights more than this many robust sd below the fit are dropped
+# Stiffer fits where the cold-side scatter of the nightly peaks pulls the fit
+# below the clear-sky level (low: winters 2022/23 and 2025/26 dipped ~3 C below
+# the 30-file baseline with 3 sd).
+SEASONAL_LOW_CLIP_SD_SITE = {"low": 2.0}
 METHODS = ("daily", "seasonal")
 
 
@@ -226,7 +231,7 @@ def guarded_baseline(window, recent, formats=VALIDATED_FORMATS):
     return None, "fixed"
 
 
-def seasonal_fit(peaks, date, half_days=SEASONAL_HALF_DAYS):
+def seasonal_fit(peaks, date, half_days=SEASONAL_HALF_DAYS, low_clip_sd=SEASONAL_LOW_CLIP_SD):
     """Seasonal method. peaks: {YYYYMMDD: nightly clear-sky peak}. The
     lower-envelope fit of a + b*t + c*cos + d*sin (annual) to the peaks within
     +-half_days of date, evaluated at date; None if the nights do not cover
@@ -254,7 +259,7 @@ def seasonal_fit(peaks, date, half_days=SEASONAL_HALF_DAYS):
         beta = np.linalg.lstsq(X[keep], y[keep], rcond=None)[0]
         r = y - X @ beta
         sd = 1.4826 * np.median(np.abs(r[keep]))
-        new = (r < SEASONAL_CLIP_C) & (r > -max(3 * sd, 3.0))
+        new = (r < SEASONAL_CLIP_C) & (r > -max(low_clip_sd * sd, 3.0))
         if (new == keep).all():
             break
         keep = new
@@ -333,7 +338,7 @@ def _dates_around(observation_date, before, after):
     return [(d0 + datetime.timedelta(days=i)).strftime("%Y%m%d") for i in range(-before, after + 1) if i]
 
 
-def choose_baseline(summaries, observation_date, method="daily"):
+def choose_baseline(summaries, observation_date, method="daily", site=None):
     """(baseline or None, source) from {YYYYMMDD: summary or None} around the
     night. source: 'seasonal', 'window', 'reference' or 'fixed'."""
     if method not in METHODS:
@@ -341,7 +346,10 @@ def choose_baseline(summaries, observation_date, method="daily"):
     if method == "seasonal":
         lo, hi = (_shift_date(observation_date, k * SEASONAL_HALF_DAYS) for k in (-1, 1))
         peaks = {d: night_peak(s) for d, s in summaries.items() if s and lo <= d <= hi}
-        value = seasonal_fit(peaks, observation_date)
+        if site is None:
+            site = next((v.get("site") for v in summaries.values() if v), None)
+        value = seasonal_fit(peaks, observation_date,
+                             low_clip_sd=SEASONAL_LOW_CLIP_SD_SITE.get(site, SEASONAL_LOW_CLIP_SD))
         if value is not None:
             return value, "seasonal"
     window = [summaries.get(d) for d in window_dates(observation_date)]
@@ -357,5 +365,5 @@ def site_baseline(s3_client, bucket, site, observation_date, prefix=SUMMARY_PREF
     else:
         dates = window_dates(observation_date, REF_DAYS)
     summaries = {d: _get_summary(s3_client, bucket, site, d, prefix, cache) for d in dates}
-    base, source = choose_baseline(summaries, observation_date, method)
+    base, source = choose_baseline(summaries, observation_date, method, site=site)
     return base, thresholds(base), source
