@@ -1259,8 +1259,9 @@ def PlotDay(f, full_clear=-30, full_cloud=-20,
     #for tick in Doppler_Graph.xaxis.get_major_ticks():
     #    tick.label.set_fontsize(fontsize-2)
 
-    # Mark the plots with the Doppler reference type
-    Doppler_Fig.text(0.8,0.0,'Doppler ref: %s' % reference, horizontalalignment='right', verticalalignment='bottom', fontsize = fontsize-2)
+    # Mark the plots with the Doppler reference type (lower left: the processing
+    # version label, processing_version.mark_figure, goes in the lower right)
+    Doppler_Fig.text(0.005,0.0,'Doppler ref: %s' % reference, horizontalalignment='left', verticalalignment='bottom', fontsize = fontsize-2)
 
     # If no cloud data, mark this on the plots
     if FPI_Results['Clouds'] is None:
