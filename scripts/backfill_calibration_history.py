@@ -26,6 +26,7 @@ import tempfile
 from concurrent.futures import ThreadPoolExecutor
 
 import boto3
+from botocore.config import Config
 import numpy as np
 from dotenv import load_dotenv
 
@@ -72,6 +73,8 @@ def main():
         "s3", endpoint_url=os.environ["AWS_S3_ENDPOINT_URL"],
         aws_access_key_id=os.environ["AWS_ACCESS_KEY_ID"],
         aws_secret_access_key=os.environ["AWS_SECRET_ACCESS_KEY"],
+        # one connection per download thread (boto3's default pool is 10)
+        config=Config(max_pool_connections=args.workers + 4),
     )
     if not args.write:
         logger.info("Dry run: nothing will be written to the bucket")
