@@ -440,6 +440,8 @@ def _reflag_job(args):
                 out[f"{which}_{q[0].upper()}{k}"] = float(np.mean(f == k)) if len(f) else np.nan
     out["reasons"] = flag_reasons(res["log"])
     shutil.rmtree(res["workdir"], ignore_errors=True)
+    import matplotlib.pyplot as plt
+    plt.close("all")                     # process_instr leaves its figures open
     return out
 
 
@@ -450,6 +452,10 @@ def flag_reasons(log):
     import re
     from collections import Counter
     c = Counter()
+    # a re-flag appends to the night's log: count only the last flag calculation
+    marker = "Quality Flag Calculation"
+    if marker in log:
+        log = log[log.rindex(marker):]
     for line in log.splitlines():
         if "[FINAL:" not in line:
             continue
