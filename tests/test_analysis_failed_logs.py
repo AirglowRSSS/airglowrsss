@@ -92,7 +92,7 @@ def _run(outcomes):
     s3 = MagicMock()
     uploads = {}
 
-    def upload_file(local, bucket, key):
+    def upload_file(local, bucket, key, **kwargs):
         with open(local) as f:
             uploads[key] = f.read()
 

@@ -14,7 +14,7 @@ from dagster_mysql import MySQLResource
 from dagster_ncsa import S3ResourceNCSA
 
 # Local imports
-from airglow import FPIprocess, fpiinfo, fpi_names, cloud_baseline, calibration_history
+from airglow import FPIprocess, fpiinfo, fpi_names, cloud_baseline, calibration_history, processing_version
 from airglow.exceptions import NoSkyImagesError, BadLaserError
 from airglow.GitHubIssueHandler import SiteIssueManager, IssueType
 from airglow.github_config import github_config
@@ -504,8 +504,11 @@ def upload_results(
     s3: S3ResourceNCSA,
     local_dir: str,
     object_prefix: str,
+    results_prefix: Optional[str] = None,
 ):
-    """Upload the results to cloud storage."""
+    """Upload the results to cloud storage. With results_prefix (the results
+    root, e.g. 'results'), existing .npz/.log objects are first backed up
+    (processing_version.backup_before_upload); if that fails nothing is uploaded."""
     if not os.path.exists(local_dir):
         context.log.info(f"Local directory {local_dir} does not exist.")
         return
@@ -521,6 +524,12 @@ def upload_results(
 
     uploaded_files = []
 
+    if results_prefix:
+        keys = [object_prefix + os.path.relpath(os.path.join(r, f), local_dir)
+                for r, _, fs in os.walk(local_dir) for f in fs]
+        processing_version.backup_before_upload(
+            s3_client, bucket_name, keys, results_prefix, log=context.log.info)
+
     # Walk through the directory
     for root, dirs, files in os.walk(local_dir):
         for file in files:
@@ -535,7 +544,8 @@ def upload_results(
 
             try:
                 # Upload the file
-                s3_client.upload_file(local_path, bucket_name, s3_key)
+                s3_client.upload_file(local_path, bucket_name, s3_key,
+                                      ExtraArgs=processing_version.upload_extra_args(s3_key))
                 uploaded_files.append(local_path)
                 context.log.info(
                     f"Uploaded {local_path} to s3://{bucket_name}/{s3_key}"
@@ -915,7 +925,8 @@ def analyze_data(
                         try:
                             results_path = EnvVar("RESULTS_PATH").get_value()
                             upload_results(
-                                context, s3, results_stub, f"{results_path}/{year}"
+                                context, s3, results_stub, f"{results_path}/{year}",
+                                results_prefix=results_path,
                             )
 
                             summary_path = EnvVar("SUMMARY_IMAGES_PATH").get_value()
@@ -1004,7 +1015,8 @@ def analyze_data(
                             try:
                                 results_path = EnvVar("RESULTS_PATH").get_value()
                                 upload_results(
-                                    context, s3, results_stub, f"{results_path}/{year}"
+                                    context, s3, results_stub, f"{results_path}/{year}",
+                                    results_prefix=results_path,
                                 )
 
                                 summary_path = EnvVar("SUMMARY_IMAGES_PATH").get_value()

@@ -30,6 +30,7 @@ from os.path import basename
 # image filenames (L laser, B bias, D dark, ...) are not sky images.
 from airglow import fpi_names
 from airglow import calibration_history
+from airglow import processing_version
 from airglow import sky_center
 from airglow.fpi_names import RED_LINE_TAGS, GREEN_LINE_TAGS, SKY_LINE_TAGS
 
@@ -976,6 +977,7 @@ def process_instr(instr_name ,year, doy,
 
     # Save the results
     # this transition is temporal. Deals with cloud filesystem. It will be erased in the future.
+    processing_version.stamp(FPI_Results, 'reflag' if use_npz else 'fit')
     tempnpzname=results_stub + os.path.basename(npzname)
     np.savez(tempnpzname, FPI_Results=FPI_Results, site=site, instrument=instrument)
 
