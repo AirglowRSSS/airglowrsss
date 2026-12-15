@@ -324,6 +324,10 @@ def _get_summary(s3_client, bucket, site, date, prefix, cache=False):
     return value
 
 
+def _shift_date(date, days):
+    return (datetime.datetime.strptime(date, "%Y%m%d") + datetime.timedelta(days=days)).strftime("%Y%m%d")
+
+
 def _dates_around(observation_date, before, after):
     d0 = datetime.datetime.strptime(observation_date, "%Y%m%d").date()
     return [(d0 + datetime.timedelta(days=i)).strftime("%Y%m%d") for i in range(-before, after + 1) if i]
@@ -335,7 +339,8 @@ def choose_baseline(summaries, observation_date, method="daily"):
     if method not in METHODS:
         raise ValueError(f"unknown cloud baseline method {method!r}; use one of {METHODS}")
     if method == "seasonal":
-        peaks = {d: night_peak(s) for d, s in summaries.items() if s}
+        lo, hi = (_shift_date(observation_date, k * SEASONAL_HALF_DAYS) for k in (-1, 1))
+        peaks = {d: night_peak(s) for d, s in summaries.items() if s and lo <= d <= hi}
         value = seasonal_fit(peaks, observation_date)
         if value is not None:
             return value, "seasonal"

@@ -61,6 +61,9 @@ def cloud_summaries(store, site, dates):
         else:
             todo.append(date)
     if todo:
+        print(f"{site}: summarizing {len(todo)} cloud files not yet cached "
+              f"(cached: {len(out)}; progress: ls {folder} | wc -l)", flush=True)
+
         def find(date):
             for k in cloud_file_keys(site, date):
                 p = store.fetch(k, missing_ok=True)
@@ -101,8 +104,11 @@ def cloud_table(store, site, start, end, method="seasonal"):
     allsum = cloud_summaries(store, site, _dates(_shift(start, -cb.SEASONAL_HALF_DAYS),
                                                   _shift(end, cb.SEASONAL_HALF_DAYS)))
     allsum = {d: v for d, v in allsum.items() if v}
+    print(f"{site}: {len(allsum)} cloud summaries; computing baselines for {len(dates)} nights", flush=True)
     rows = []
-    for date in dates:
+    for i, date in enumerate(dates):
+        if i and i % 200 == 0:
+            print(f"  {site}: {i}/{len(dates)} nights", flush=True)
         s = allsum.get(date)
         raw = cb.baseline([allsum.get(w) for w in cb.window_dates(date)])
         daily, daily_src = cb.choose_baseline(allsum, date, "daily")
