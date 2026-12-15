@@ -1862,7 +1862,8 @@ def ParameterFit(instrument, site, laser_fns, sky_fns, sky_line_tag='X',direc_to
             ax.semilogy(t, I, '.-', label=direc)
         tp0 = sky_times[0] - datetime.timedelta(hours=0.5)
         tp1 = sky_times[-1] + datetime.timedelta(hours=0.5)
-        sky_thresh = instrument['skyI_quality_thresh']
+        from airglow.fpi_names import skyI_plot_thresholds
+        sky_thresh = skyI_plot_thresholds(instrument, sky_line_tag)   # as the quality flags (P2)
         ax.semilogy([tp0, tp1],[sky_thresh[0], sky_thresh[0]],'k--',lw=0.5,label='qual thresh (q=1)')
         ax.semilogy([tp0, tp1],[sky_thresh[1], sky_thresh[1]],'k--',lw=0.5,label='qual thresh (q=2)')
         ax.set_xlim([tp0, tp1])

@@ -130,3 +130,20 @@ def backup_before_upload(s3_client, bucket, keys, results_prefix, log=None):
             log(f"Backed up {k} -> {dest}")
         done.append((k, dest))
     return done
+
+
+def label(mode=None):
+    """Text marking a plot, e.g. 'airglow processing v2.0 (reflag) 2026-12-15 cecc540'."""
+    parts = [f"airglow processing v{PROCESSING_VERSION}"]
+    if mode:
+        parts.append(f"({mode})")
+    parts.append(datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d"))
+    if git_commit():
+        parts.append(git_commit())
+    return " ".join(parts)
+
+
+def mark_figure(fig, mode=None):
+    """Write the processing version in the figure's lower right corner."""
+    fig.text(0.995, 0.002, label(mode), ha="right", va="bottom", fontsize=7, color="0.35")
+    return fig

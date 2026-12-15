@@ -890,13 +890,8 @@ def process_instr(instr_name ,year, doy,
     wind_quality_flag = np.zeros(len(FPI_Results['sky_times']))
     temp_quality_flag = np.zeros(len(FPI_Results['sky_times']))
     # The low-skyI (OH contamination) test applies to the red line only.
-    skyI_thresh = instrument.get('skyI_quality_thresh')
-    if sky_line_tag == 'XR':
-        # XR uses its own thresholds, derived from XR data (P2). Instruments without
-        # them skip the test for XR, as before: their X-era values were never checked
-        # against XR brightnesses (on minime05/10/11/12 they flagged 28-55% of samples).
-        skyI_thresh = instrument.get('skyI_quality_thresh_XR')
-    check_skyI = (sky_line_tag in RED_LINE_TAGS) and (skyI_thresh is not None)
+    skyI_thresh = fpi_names.skyI_thresholds(instrument, sky_line_tag)   # XR has its own (P2)
+    check_skyI = skyI_thresh is not None
     for ii in range(len(FPI_Results['sky_times'])): # Loop over samples
         logfile.write('\t\t%s ' % FPI_Results['sky_fns'][ii].split('/')[-1])
         t_flag = 0 # default
@@ -1008,7 +1003,7 @@ def process_instr(instr_name ,year, doy,
     try:
         # Plot some quick-look single-station data (LOSwinds and Temps)
         if use_npz:
-            Diagnostic_Fig=FPIDisplay.PlotDiagnosticDay(npzname, cloud_thresh, instrument['skyI_quality_thresh'], \
+            Diagnostic_Fig=FPIDisplay.PlotDiagnosticDay(npzname, cloud_thresh, fpi_names.skyI_plot_thresholds(instrument, sky_line_tag), \
                                                         LASERPARAMINTERP='linear',sky_line_tag=sky_line_tag)
         else:
             # Add Level 1 diagnostics to diagnostics fig
@@ -1148,6 +1143,7 @@ def process_instr(instr_name ,year, doy,
     #    summary_fns.pop(0)
 
     for fig, fn in zip(summary_figs, summary_fns):
+        processing_version.mark_figure(fig, 'reflag' if use_npz else 'fit') # shown on the website
         fig.savefig(temp_plots_stub + fn, bbox_inches='tight') # save it in the remote2 data dir
         logfile.write(datetime.datetime.now().strftime('%m/%d/%Y %H:%M:%S %p: ') + 'Created %s.\n' % fn)
         plt.close(fig)

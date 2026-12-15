@@ -75,3 +75,25 @@ def test_stamp_appends_history():
 def test_upload_extra_args():
     assert pv.upload_extra_args(NPZ) == {"Metadata": {pv.METADATA_KEY: pv.PROCESSING_VERSION}}
     assert pv.upload_extra_args("summary_images/2025/x.png") is None
+
+
+def test_mark_figure_writes_the_version():
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    fig = plt.figure()
+    pv.mark_figure(fig, "reflag")
+    texts = [t.get_text() for t in fig.texts]
+    plt.close(fig)
+    assert any(f"v{pv.PROCESSING_VERSION}" in t and "(reflag)" in t for t in texts)
+
+
+def test_skyI_thresholds_follow_the_line():
+    from airglow import fpi_names as fn
+    inst = {"skyI_quality_thresh": [0.45, 0.14], "skyI_quality_thresh_XR": [0.15, 0.05]}
+    assert fn.skyI_thresholds(inst, "X") == [0.45, 0.14]
+    assert fn.skyI_thresholds(inst, "XR") == [0.15, 0.05]
+    assert fn.skyI_thresholds(inst, "XG") is None
+    assert fn.skyI_thresholds({"skyI_quality_thresh": [0.45, 0.14]}, "XR") is None
+    import math
+    assert all(math.isnan(v) for v in fn.skyI_plot_thresholds(inst, "XG"))

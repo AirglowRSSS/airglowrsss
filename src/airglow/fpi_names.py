@@ -73,3 +73,21 @@ def line_of_basename(basename):
     if len(parts) < 4:
         return 'red'
     return {'xr': 'red', 'x': 'red', 'xg': 'green', 'g': 'green'}.get(parts[3])
+
+
+def skyI_thresholds(instrument, sky_line_tag):
+    """The low-skyI (OH contamination) thresholds [q=1, q=2] for this line, or None
+    when the test does not apply. Red line only; XR uses its own thresholds,
+    derived from XR data (P2), and instruments without them skip the test for XR
+    (their X-era values flagged 28-55% of XR samples on minime05/10/11/12)."""
+    if sky_line_tag not in RED_LINE_TAGS:
+        return None
+    if sky_line_tag == 'XR':
+        return instrument.get('skyI_quality_thresh_XR')
+    return instrument.get('skyI_quality_thresh')
+
+
+def skyI_plot_thresholds(instrument, sky_line_tag):
+    """skyI_thresholds for plotting: [nan, nan] (no lines) when the test does not apply."""
+    t = skyI_thresholds(instrument, sky_line_tag)
+    return [float('nan'), float('nan')] if t is None else t
