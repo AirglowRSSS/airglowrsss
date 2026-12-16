@@ -1,0 +1,341 @@
+"""
+Refit FPI nights from their raw images (v2.0 rollout).
+
+Nights whose archived results used no usable laser calibration are refitted the
+way the pipeline now fits a night without a laser (P10): zenith Doppler
+reference, the instrument calibration from the laser calibration history
+(calibration_history.find_calibration, 'nearest' search for the backlog) and
+the sky-fringe centre rule. Which nights:
+
+- 'no-laser': nights with results whose npz has reference 'zenith' (fitted
+  with default_params before P10, or with an older history choice);
+- 'suspect':  laser nights whose own calibration failed two or more hard
+  history-gate tests (calibration_history.laser_verdict == 'refit'), as the
+  daily runs now do.
+
+Cloud thresholds come from the stored cloud summaries ('seasonal' by default).
+Fitting reads from the bucket only; outputs go to a local folder. upload_night
+then backs up what it replaces (processing_version.backup_before_upload) and
+uploads results and summary images. Nothing is sent to the website or Madrigal.
+
+Used by scripts/refit_fpi_nights.py and notebooks/refit_compare.ipynb.
+"""
+import contextlib
+import datetime
+import io
+import os
+import re
+import shutil
+
+import numpy as np
+
+from airglow import calibration_history, cloud_baseline, fpiinfo, fpi_names, processing_version
+
+STUBS = ("fpi", "cloudsensor", "templogs/x300", "results", "madrigal", "share", "temporary_plots")
+
+
+class S3Source:
+    """Bucket reads for a refit: listing and downloading (missing keys allowed).
+    client: a boto3 client, or s3_readonly.ReadOnlyS3 for read-only use."""
+
+    def __init__(self, client, bucket, results_path="results", summary_path="SummaryImages"):
+        self.client, self.bucket = client, bucket
+        self.results_path, self.summary_path = results_path.rstrip("/"), summary_path.rstrip("/")
+
+    def list(self, prefix):
+        keys = []
+        for page in self.client.get_paginator("list_objects_v2").paginate(Bucket=self.bucket, Prefix=prefix):
+            keys += [o["Key"] for o in page.get("Contents", [])]
+        return keys
+
+    def download(self, key, path, missing_ok=False):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        try:
+            self.client.download_file(Bucket=self.bucket, Key=key, Filename=path)
+            return path
+        except Exception as err:
+            code = getattr(err, "response", {}).get("Error", {}).get("Code")
+            if missing_ok and code in ("404", "NoSuchKey", "NotFound"):
+                return None
+            raise
+
+
+def _d(date):
+    return datetime.datetime.strptime(date, "%Y%m%d")
+
+
+def load_results(path):
+    with np.load(path, allow_pickle=True, encoding="latin1") as d:   # some npz were pickled by Python 2
+        return d["FPI_Results"].reshape(-1)[0]
+
+
+# ---------------------------------------------------------------------------
+# Which nights
+# ---------------------------------------------------------------------------
+
+_NPZ = re.compile(r"^(minime\d+|[a-z]+\d+)_([a-z]+)_(\d{8})(_[a-z]+)?\.npz$")
+
+
+def result_nights(source, instrument, start, end):
+    """{date: [npz keys]} of the instrument's archived results in [start, end]."""
+    out = {}
+    for year in range(int(start[:4]), int(end[:4]) + 1):
+        for key in source.list(f"{source.results_path}/{year}/{instrument}_"):
+            m = _NPZ.match(os.path.basename(key))
+            if m and m.group(1) == instrument and start <= m.group(3) <= end:
+                out.setdefault(m.group(3), []).append(key)
+    return out
+
+
+def candidate_nights(source, instrument, start, end, which=("no-laser", "suspect"), workdir=None, log=print):
+    """Nights to refit, oldest first: [{'date', 'site', 'reason', 'detail', 'keys'}].
+
+    Laser nights are known from the calibration history; a night with results
+    but no record is read (one npz) to see whether it used a zenith reference."""
+    nights = result_nights(source, instrument, start, end)
+    years = range(int(start[:4]), int(end[:4]) + 1)
+    rec_keys = calibration_history.list_dates(source.client, source.bucket, instrument, years)
+    out = []
+    unknown = []
+    for date, keys in sorted(nights.items()):
+        site = fpiinfo.get_site_of(instrument, _d(date))
+        if date in rec_keys:
+            if "suspect" in which:
+                rec = calibration_history.get_record(source.client, source.bucket, rec_keys[date])
+                verdict, reasons = calibration_history.laser_verdict((rec or {}).get("gate"))
+                if verdict == "refit":
+                    out.append({"date": date, "site": site, "reason": "suspect", "detail": ",".join(reasons),
+                                "keys": keys})
+        elif "no-laser" in which:
+            unknown.append((date, site, keys))
+    if unknown:
+        log(f"{instrument}: reading {len(unknown)} npz without a calibration record to find zenith-reference nights")
+        tmp = workdir or os.path.join(os.path.expanduser("~"), ".cache", "airglow_refit")
+        for date, site, keys in unknown:
+            key = next(iter(calibration_history.pick_night_npz(keys, instrument).values()), keys[0])
+            path = source.download(key, os.path.join(tmp, os.path.basename(key)))
+            try:
+                ref = load_results(path).get("reference")
+            except Exception as err:
+                log(f"{date}: could not read {key} ({err}); skipped")
+                continue
+            finally:
+                os.remove(path)
+            if ref == "zenith":
+                out.append({"date": date, "site": site, "reason": "no-laser", "detail": "", "keys": keys})
+    return sorted(out, key=lambda n: n["date"])
+
+
+def plan(source, instrument, nights, search="nearest", cloud_method="seasonal"):
+    """Add each night's calibration choice and cloud thresholds (reads only)."""
+    for n in nights:
+        cal = calibration_history.find_calibration(source.client, source.bucket, instrument, n["site"],
+                                                   n["date"], search=search)
+        n["calibration"] = cal
+        base, thresh, src = cloud_baseline.site_baseline(source.client, source.bucket, n["site"], n["date"],
+                                                         method=cloud_method, cache=True)
+        n["cloud"] = (base, thresh, src)
+        n["t_flag"] = (calibration_history.t_flag("history", cal["age_days"], cal["across_break"])
+                       if cal else 2)
+    return nights
+
+
+# ---------------------------------------------------------------------------
+# Fitting
+# ---------------------------------------------------------------------------
+
+def stubs(workdir):
+    paths = {s: os.path.join(workdir, s) + "/" for s in STUBS}
+    for p in paths.values():
+        os.makedirs(p, exist_ok=True)
+    return paths
+
+
+def download_night(source, instrument, site, date, workdir, log=print):
+    """Raw images of the night and its neighbours, and the cloud logs, under workdir."""
+    from airglow.dagster_airglow.assets.analysis_asset import cloud_night_keys, fpi_night_data_paths
+    n = 0
+    for prefix in fpi_night_data_paths(instrument, site, date):
+        for key in source.list(prefix + "/"):
+            source.download(key, os.path.join(workdir, key))
+            n += 1
+    for key in cloud_night_keys(site, date):
+        source.download(key, os.path.join(workdir, key), missing_ok=True)
+    log(f"{instrument} {date}: {n} raw files downloaded")
+    return n
+
+
+def refit_night(source, instrument, date, workdir, search="nearest", cloud_method="seasonal",
+                calibration="lookup", log=print):
+    """Refit every sky tag of one night into workdir. Returns
+    {'date', 'tags': {tag: 'ok' | error text}, 'calibration', 'cloud', 'stubs'}.
+    calibration: 'lookup' (find_calibration), or a calibration dict / None."""
+    from airglow import FPIprocess
+    from airglow.dagster_airglow.assets.analysis_asset import find_sky_tags, plan_sky_tags
+    nominal = _d(date)
+    site = fpiinfo.get_site_of(instrument, nominal)
+    paths = stubs(workdir)
+    download_night(source, instrument, site, date, workdir, log)
+    if calibration == "lookup":
+        calibration = calibration_history.find_calibration(source.client, source.bucket, instrument, site,
+                                                           date, search=search)
+    base, thresh, src = cloud_baseline.site_baseline(source.client, source.bucket, site, date,
+                                                     method=cloud_method, cache=True)
+    expected = fpiinfo.get_instr_info(instrument, nominal).get("expected_tags") or []
+    tags, missing = plan_sky_tags(find_sky_tags(paths["fpi"]), expected)
+    if missing:
+        log(f"{instrument} {date}: no images for expected line(s) {missing}")
+    status = {}
+    for tag in tags:
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):     # the sensor readers print every file name
+                FPIprocess.process_instr(
+                    instrument, nominal.year, nominal.timetuple().tm_yday, mysql=None,
+                    reference="zenith", calibration=calibration, use_sky_center=True,
+                    sky_line_tag=tag, fpi_dir=paths["fpi"], bw_dir=paths["cloudsensor"],
+                    x300_dir=paths["templogs/x300"], cloud_thresh=thresh, cloud_baseline=base,
+                    cloud_baseline_source=src, results_stub=paths["results"],
+                    madrigal_stub=paths["madrigal"], share_stub=paths["share"],
+                    temp_plots_stub=paths["temporary_plots"],
+                    send_to_website=False, send_to_madrigal=False)
+            status[tag] = "ok"
+        except Exception as err:
+            status[tag] = f"{type(err).__name__}: {err}"
+        log(f"{instrument} {date} {tag}: {status[tag]}")
+    # raw images are no longer needed; keep outputs only
+    shutil.rmtree(paths["fpi"], ignore_errors=True)
+    return {"date": date, "site": site, "tags": status, "calibration": calibration,
+            "cloud": (base, thresh, src), "stubs": paths}
+
+
+def upload_night(client, bucket, result, year, results_path="results", summary_path="SummaryImages", log=print):
+    """Upload a refit night's results and summary images, backing up what they
+    replace. Logs of tags that failed (no npz) are not uploaded."""
+    if not any(s == "ok" for s in result["tags"].values()):
+        return []
+
+    def wanted(local_dir, fn):
+        # a log without its npz is from a tag that failed: not uploaded
+        return not (fn.endswith(".log") and not os.path.exists(os.path.join(local_dir, fn[:-4] + ".npz")))
+
+    uploaded = []
+    for local_dir, root in ((result["stubs"]["results"], results_path),
+                            (result["stubs"]["temporary_plots"], summary_path)):
+        files = [f for f in sorted(os.listdir(local_dir)) if wanted(local_dir, f)]
+        keys = [f"{root}/{year}/{f}" for f in files]
+        processing_version.backup_before_upload(client, bucket, keys, root, log=log)
+        for f, key in zip(files, keys):
+            client.upload_file(os.path.join(local_dir, f), bucket, key,
+                               ExtraArgs=processing_version.upload_extra_args(key))
+            log(f"Uploaded {key}")
+            uploaded.append(key)
+    return uploaded
+
+
+# ---------------------------------------------------------------------------
+# Comparing a local refit with the archive (notebooks/refit_compare.ipynb)
+# ---------------------------------------------------------------------------
+
+def source_from_env(env=".env", readonly=True, workers=8):
+    """S3Source from a .env file; read-only (s3_readonly.ReadOnlyS3) unless readonly=False."""
+    import boto3
+    from botocore.config import Config
+    from dotenv import dotenv_values
+    e = {**os.environ, **dotenv_values(os.path.expanduser(env))}
+    client = boto3.client("s3", endpoint_url=e["AWS_S3_ENDPOINT_URL"], aws_access_key_id=e["AWS_ACCESS_KEY_ID"],
+                          aws_secret_access_key=e["AWS_SECRET_ACCESS_KEY"],
+                          config=Config(max_pool_connections=workers + 4))
+    if readonly:
+        from airglow.s3_readonly import ReadOnlyS3
+        client = ReadOnlyS3(client)
+    return S3Source(client, e["DEST_BUCKET"], e.get("RESULTS_PATH", "results"),
+                    e.get("SUMMARY_IMAGES_PATH", "SummaryImages"))
+
+
+def local_refit_job(args):
+    """Refit one night into outdir/{instrument}/{date} with a read-only source
+    (for a process pool). args: (env, instrument, date, outdir). Skips nights
+    already refitted there."""
+    import logging
+    import matplotlib
+    matplotlib.use("Agg")
+    logging.getLogger("alembic").setLevel(logging.WARNING)
+    env, instrument, date, outdir = args
+    workdir = os.path.join(outdir, instrument, date)
+    done = os.path.join(workdir, "refit_status.json")
+    import json
+    if os.path.exists(done):
+        return json.load(open(done))
+    msgs = []
+    try:
+        r = refit_night(source_from_env(env), instrument, date, workdir, log=msgs.append)
+        out = {"date": date, "tags": r["tags"],
+               "calibration_night": (r["calibration"] or {}).get("night"),
+               "age_days": (r["calibration"] or {}).get("age_days"),
+               "cloud_baseline": r["cloud"][0], "cloud_source": r["cloud"][2], "log": msgs}
+    except Exception as err:
+        out = {"date": date, "tags": {}, "error": f"{type(err).__name__}: {err}", "log": msgs}
+    json.dump(out, open(done, "w"))
+    return out
+
+
+def _flag_counts(r, which):
+    f = np.asarray(r.get(f"{which}_quality_flag", []), float)
+    f = f[np.isfinite(f)].astype(int)
+    return [int((f == k).sum()) for k in (0, 1, 2)]
+
+
+def compare_night(source, instrument, date, outdir):
+    """Archived vs refitted results of one locally refitted night, per tag:
+    a list of dicts with both FPI_Results, flag counts, the calibration used
+    and the paths of the archived and new summary images (archived ones are
+    downloaded to outdir/{instrument}/{date}/archived/)."""
+    workdir = os.path.join(outdir, instrument, date)
+    new_dir = os.path.join(workdir, "results")
+    plots_new = os.path.join(workdir, "temporary_plots")
+    arch = os.path.join(workdir, "archived")
+    year = date[:4]
+    rows = []
+    for fn in sorted(f for f in os.listdir(new_dir) if f.endswith(".npz")):
+        name = fn[:-4]
+        new = load_results(os.path.join(new_dir, fn))
+        # the archived file: same name, or a legacy name of the same line
+        old, old_key = None, None
+        base = re.sub(r"(_xr|_xg|_g)$", "", name)
+        stems = [name] + [base + sfx for sfx in ("", "_xr", "_xg", "_g") if base + sfx != name]
+        for stem in stems:
+            if fpi_names.line_of_basename(stem) != fpi_names.line_of_basename(name):
+                continue
+            key = f"{source.results_path}/{year}/{stem}.npz"
+            path = source.download(key, os.path.join(arch, stem + ".npz"), missing_ok=True)
+            if path:
+                old, old_key = load_results(path), key
+                break
+        plots = {}
+        for kind in ("temperature", "winds", "diagnostics"):
+            png = f"{name}_{kind}.png"
+            if kind == "diagnostics" and fpi_names.line_of_basename(name) == "green":
+                png = re.sub(r"_x?g$", "", name) + "_diagnostics.png"
+            new_png = os.path.join(plots_new, png)
+            old_png = source.download(f"{source.summary_path}/{year}/{png}", os.path.join(arch, png), missing_ok=True)
+            plots[kind] = (old_png, new_png if os.path.exists(new_png) else None)
+        rows.append({"name": name, "old": old, "old_key": old_key, "new": new, "plots": plots,
+                     "line": fpi_names.line_of_basename(name),
+                     "old_reference": (old or {}).get("reference"), "new_reference": new.get("reference"),
+                     "calibration_night": new.get("calibration_night"),
+                     "calibration_age_days": new.get("calibration_age_days"),
+                     "center_source": new.get("center_source"),
+                     "old_T012": _flag_counts(old or {}, "temp"), "new_T012": _flag_counts(new, "temp"),
+                     "old_W012": _flag_counts(old or {}, "wind"), "new_W012": _flag_counts(new, "wind")})
+    return rows
+
+
+def matched_T(old, new):
+    """(times, old T, new T, old sigma, new sigma) on the sky images both fits used."""
+    idx = {os.path.basename(f): i for i, f in enumerate(old["sky_fns"])}
+    pairs = [(idx[os.path.basename(f)], j) for j, f in enumerate(new["sky_fns"]) if os.path.basename(f) in idx]
+    if not pairs:
+        return (np.array([]),) * 5
+    a, b = np.array(pairs).T
+    return (np.asarray(new["sky_times"])[b], np.asarray(old["T"], float)[a], np.asarray(new["T"], float)[b],
+            np.asarray(old["sigma_T"], float)[a], np.asarray(new["sigma_T"], float)[b])

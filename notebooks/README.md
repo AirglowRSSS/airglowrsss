@@ -42,3 +42,20 @@ jupyter nbconvert --to notebook --execute --ExecutePreprocessor.timeout=-1 \
 The first notebook run downloads cloud files for 4 sites × 5 years (~4 GB), results npz for 4
 instruments × 3 years (~3 GB) and raw images for 7 nights (~3 GB); expect an hour or two, mostly
 downloads and the 28 no-laser fits. Later runs reuse `~/airglow-test/cache`.
+
+## Refit comparison (v2.0 rollout)
+
+`notebooks/refit_compare.ipynb` refits chosen nights **locally** with the same code as
+`scripts/refit_fpi_nights.py --write` (no-laser nights and suspect-laser nights, with the laser
+calibration history) and compares them with the archive: flags, temperatures, and the website
+summary images side by side. Bucket access is read-only; outputs go to `~/airglow-test/refit_compare`.
+Copy it before running (e.g. `cp notebooks/refit_compare.ipynb notebooks/my_refit.ipynb`) so
+`git pull` does not conflict.
+
+The script itself:
+
+```bash
+python scripts/refit_fpi_nights.py -i minime12 --start 20250701 --end 20251231            # list only (reads)
+python scripts/refit_fpi_nights.py -i minime12 --dates 20251203 --local ~/airglow-test/refit  # refit locally
+python scripts/refit_fpi_nights.py -i minime12 --start 20250801 --end 20250831 --write     # refit + upload, with backups
+```
