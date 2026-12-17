@@ -202,9 +202,9 @@ def _suspect_run(gate, cal):
     return calls
 
 
-def test_suspect_laser_two_reasons_refits_with_history():
+def test_suspect_laser_unusable_fringes_refit_with_history():
     cal = {"night": "20260401", "age_days": 6, "across_break": False}
-    calls = _suspect_run({"passed": False, "reasons": ["jump_a1", "jump_b0"]}, cal)
+    calls = _suspect_run({"passed": False, "reasons": ["few_laser_images", "center_scatter"]}, cal)
     refs = [(c.get("sky_line_tag"), c.get("reference", "laser"), c.get("use_npz", False)) for c in calls]
     # first tag: laser fit, then the zenith refit; second tag goes straight to the refit
     assert refs[0][1] == "laser" and all(r[1] == "zenith" for r in refs[1:])
@@ -213,13 +213,13 @@ def test_suspect_laser_two_reasons_refits_with_history():
 
 
 def test_suspect_laser_without_history_keeps_the_laser_fit_flagged():
-    calls = _suspect_run({"passed": False, "reasons": ["jump_a1", "jump_b0"]}, None)
+    calls = _suspect_run({"passed": False, "reasons": ["center_scatter"]}, None)
     assert all(c.get("reference", "laser") == "laser" for c in calls)
     assert any(c.get("use_npz") for c in calls)
 
 
-def test_suspect_laser_one_reason_reflags_t1():
-    gate = {"passed": False, "reasons": ["jump_b0"]}
+def test_suspect_laser_jumps_reflag_t1():
+    gate = {"passed": False, "reasons": ["jump_a1", "jump_b0", "jump_cy"]}
     calls = _suspect_run(gate, None)
     assert all(c.get("reference", "laser") == "laser" for c in calls)
     reflag = [c for c in calls if c.get("use_npz")]

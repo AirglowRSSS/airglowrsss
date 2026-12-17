@@ -329,8 +329,10 @@ def test_no_laser_calibration_without_history_warns(monkeypatch):
 
 @pytest.mark.parametrize("reasons, verdict", [
     ([], "ok"), (["laser_chi"], "ok"), (["jump_b0"], "flag"),
-    (["laser_chi", "jump_cy"], "flag"), (["jump_a1", "jump_b0"], "refit"),
-    (["few_laser_images", "center_scatter"], "refit")])
+    (["laser_chi", "jump_cy"], "flag"), (["jump_a1", "jump_b0"], "flag"),
+    (["jump_a1", "jump_b0", "jump_cx", "jump_cy"], "flag"),
+    (["few_laser_images"], "refit"), (["center_scatter", "jump_a1"], "refit"),
+    (["nonfinite_params"], "refit"), (["few_laser_images", "center_scatter"], "refit")])
 def test_laser_verdict(reasons, verdict):
     assert ch.laser_verdict({"passed": not reasons, "reasons": reasons})[0] == verdict
     assert ch.laser_verdict(None)[0] == "ok"

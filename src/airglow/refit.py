@@ -9,8 +9,8 @@ the sky-fringe centre rule. Which nights:
 
 - 'no-laser': nights with results whose npz has reference 'zenith' (fitted
   with default_params before P10, or with an older history choice);
-- 'suspect':  laser nights whose own calibration failed two or more hard
-  history-gate tests (calibration_history.laser_verdict == 'refit'), as the
+- 'suspect':  laser nights whose fringes were unusable (too few laser images,
+  centre scatter, failed fit: calibration_history.laser_verdict == 'refit'), as the
   daily runs now do.
 
 Cloud thresholds come from the stored cloud summaries ('seasonal' by default).

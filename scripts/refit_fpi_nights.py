@@ -3,7 +3,7 @@
 Refit FPI nights from raw images with the laser calibration history (v2.0).
 
 Which nights (see airglow/refit.py): 'no-laser' (archived with a zenith
-reference) and 'suspect' (own laser calibration failed >= 2 hard gate tests),
+reference) and 'suspect' (laser fringes unusable: too few images, centre scatter, failed fit),
 found from the archived results and the calibration history, or given with
 --dates.
 

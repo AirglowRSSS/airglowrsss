@@ -53,8 +53,10 @@ class AnalysisConfig(dg.Config):
     calibration_prefix: str = calibration_history.PREFIX
     calibration_search: str = "backward"
     use_sky_center: bool = True
-    # Laser nights whose own calibration fails the history gate: two or more hard
-    # reasons -> refit with the history calibration; one -> keep the fit, T1.
+    # Laser nights whose own calibration fails the history gate: unusable fringes
+    # (too few laser images, centre scatter, failed fit) -> refit with the history
+    # calibration; jumps from recent nights -> keep the fit, T1
+    # (calibration_history.laser_verdict).
     handle_suspect_laser: bool = True
 
     @property

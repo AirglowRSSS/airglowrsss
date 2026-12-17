@@ -127,19 +127,28 @@ def _values(rec):
             "cx": rec["center"][0], "cy": rec["center"][1]}
 
 
-# Gate reasons that make a laser night's own calibration suspect. laser_chi
-# alone (a poorer fit than usual) is not one: the fit still constrains the night.
+# Gate reasons and what they mean for the night's own laser calibration.
+# laser_chi alone (a poorer fit than usual) does not count: the fit still
+# constrains the night. A jump in a1, b0 or the centre from the recent nights
+# is an unusual laser night, not an unusable one: on minime12 in Dec 2025 the
+# jumps came with a ~10% dimmer laser in cold weather (broader fringes, a1
+# negative, centre +0.2-0.5 px) and the night's own temperatures were in line
+# with its neighbours. Such a night keeps its laser fit, temperatures T1. Only
+# missing or unusable fringes (too few laser images, a centre scattering
+# within the night, a failed fit) send the night to the history calibration.
 SOFT_REASONS = ("laser_chi",)
+UNUSABLE_REASONS = ("few_laser_images", "center_scatter", "nonfinite_params")
 
 
 def laser_verdict(gate):
-    """What to do with a laser night given its gate: ('ok', []), ('flag', reasons)
-    for one hard reason (keep the laser fit, temperatures T1), or ('refit',
-    reasons) for two or more (fit with the history calibration instead)."""
+    """What to do with a laser night given its gate: ('ok', []); ('refit',
+    reasons) when a reason is in UNUSABLE_REASONS (fit with the history
+    calibration instead); ('flag', reasons) for any other reason except
+    SOFT_REASONS, i.e. jumps (keep the laser fit, temperatures T1)."""
     reasons = [r for r in ((gate or {}).get("reasons") or []) if r not in SOFT_REASONS]
     if not reasons:
         return "ok", []
-    return ("flag" if len(reasons) == 1 else "refit"), reasons
+    return ("refit" if any(r in UNUSABLE_REASONS for r in reasons) else "flag"), reasons
 
 
 def manual_breaks(instrument):

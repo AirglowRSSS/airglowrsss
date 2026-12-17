@@ -350,7 +350,7 @@ def _no_laser_calibration(instrument, calibration, sky_fns, logfile, warning_log
 def _calibration_t_flag(FPI_Results, reference):
     """(T flag, log note) from the calibration provenance. Nights processed
     before P10 have none: a zenith-reference night then used default_params.
-    A laser night whose calibration failed one hard gate test is T1."""
+    A laser night that keeps a calibration failing a gate test (a jump) is T1."""
     if FPI_Results.get('reference', reference) != 'zenith':
         verdict, reasons = calibration_history.laser_verdict(FPI_Results.get('laser_gate'))
         if verdict != 'ok':
@@ -421,8 +421,8 @@ def process_instr(instr_name ,year, doy,
                         the night's sky images (sky_center.py) and use it when it differs
                         from the calibration's centre by more than 0.5 px.
         laser_gate - dict or None. The calibration-history gate of this night's laser
-                     calibration ({'passed', 'reasons'}); one hard failed test makes the
-                     temperatures T1 (calibration_history.laser_verdict). Stored in the npz.
+                     calibration ({'passed', 'reasons'}); a failed test other than laser_chi
+                     makes the temperatures T1 (calibration_history.laser_verdict). Stored in the npz.
         send_to_website - bool. If True, connect to the database at Illinois and update
                           the website. This will only work if run at Illinois.
         enable_share - bool. If True, and if site['share']==True, then save a copy of the npz

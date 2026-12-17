@@ -71,13 +71,13 @@ def test_candidate_nights(tmp_path):
                       ("20251202", "laser"), ("20251203", "laser")):
         fake.objects[f"results/2025/minime12_blo_{date}_xr.npz"] = _npz(ref)
     fake.objects["results/2025/minime12_blo_20251001_xg.npz"] = _npz("zenith")
-    for date, reasons in (("20251201", []), ("20251202", ["jump_b0"]), ("20251203", ["jump_a1", "jump_b0"])):
+    for date, reasons in (("20251201", []), ("20251202", ["jump_a1", "jump_b0"]), ("20251203", ["few_laser_images"])):
         fake.objects[ch.record_key("minime12", "blo", date)] = json.dumps(_record(date, reasons)).encode()
     # 20251002 has no record (unreadable when backfilled) but a laser reference: not a candidate
     src = refit.S3Source(fake, "b")
     nights = refit.candidate_nights(src, "minime12", "20250901", "20251231", workdir=str(tmp_path), log=lambda m: None)
     assert [(n["date"], n["reason"]) for n in nights] == [("20251001", "no-laser"), ("20251203", "suspect")]
-    assert nights[1]["detail"] == "jump_a1,jump_b0"
+    assert nights[1]["detail"] == "few_laser_images"
     only = refit.candidate_nights(src, "minime12", "20250901", "20251231", which=("suspect",),
                                   workdir=str(tmp_path), log=lambda m: None)
     assert [n["date"] for n in only] == ["20251203"]
