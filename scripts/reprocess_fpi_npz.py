@@ -39,7 +39,7 @@ from dagster import EnvVar
 from dagster_mysql import MySQLResource
 from dagster_ncsa import S3ResourceNCSA
 
-from airglow import FPIprocess, fpiinfo, fpi_names, cloud_baseline, processing_version
+from airglow import FPIprocess, fpiinfo, fpi_names, cloud_baseline, processing_version, calibration_history
 from airglow.exceptions import (
     BadDopplerReferenceError,
     BadLaserError,
@@ -204,6 +204,20 @@ def cloud_thresholds_for(s3, bucket, site, datestr, logger, method="seasonal"):
     return base, thresh, source
 
 
+def laser_gate_for(s3, bucket, instr_name, site_name, datestr, logger):
+    """The night's laser-calibration gate from the calibration history, or None
+    (no laser record, e.g. a zenith-reference night). A laser night whose gate
+    found a jump keeps its laser fit and gets temperatures T1
+    (calibration_history.laser_verdict); zenith-reference nights ignore it."""
+    rec = calibration_history.get_record(
+        s3.get_client(), bucket, calibration_history.record_key(instr_name, site_name, datestr))
+    gate = (rec or {}).get("gate")
+    verdict, reasons = calibration_history.laser_verdict(gate)
+    if verdict != "ok":
+        logger.info(f"Laser calibration of {instr_name} {datestr}: {verdict} ({', '.join(reasons)}) -> T1")
+    return gate
+
+
 def reprocess_one(
     s3, bucket, mysql, results_path, summary_path, madrigal_path,
     site, year, doy, instr_name, tag, reference,
@@ -216,6 +230,7 @@ def reprocess_one(
             s3, bucket, site_name, datestr, logger, method=cloud_method)
     else:
         cloud_base, cloud_thresh, cloud_source = None, list(cloud_baseline.DEFAULT_THRESH), "fixed"
+    laser_gate = laser_gate_for(s3, bucket, instr_name, site_name, datestr, logger)
     logger.info(f"Reprocessing {instrsitedate} from existing npz (tag={tag}, reference={reference})")
 
     with tempfile.TemporaryDirectory() as instr_temp:
@@ -245,6 +260,7 @@ def reprocess_one(
             cloud_thresh=cloud_thresh,
             cloud_baseline=cloud_base,
             cloud_baseline_source=cloud_source,
+            laser_gate=laser_gate,
             x300_dir=x300_dir,
             results_stub=results_stub,
             madrigal_stub=madrigal_stub,
