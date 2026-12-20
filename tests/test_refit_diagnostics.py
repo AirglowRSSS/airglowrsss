@@ -80,6 +80,23 @@ def test_flag_log_lines_filters_and_limits():
     assert rd.flag_log_lines(None) == []
 
 
+def test_flag_log_lines_reads_the_latest_reflag():
+    fit = "".join(f"L{i}.hdf5 center: 250.00, 251.00\n" for i in range(80)) + "Calibration: laser -> T0\n"
+    reflag = ("Rerunning processing to obtain new cloud and temperature data, and updating plots.\n"
+              "Calibration: laser suspect (jump_a1) -> T1\n")
+    assert rd.flag_log_lines(fit + reflag) == ["Calibration: laser suspect (jump_a1) -> T1"]
+    assert rd.calibration_line(fit + reflag) == "Calibration: laser suspect (jump_a1) -> T1"
+    assert rd.calibration_line("") is None
+
+
+def test_same_values_compares_winds_not_flags():
+    old = {"LOSwind": [1.0, np.nan, 3.0], "wind_quality_flag": [0, 0, 0]}
+    assert rd.same_values(old, dict(old, wind_quality_flag=[1, 1, 1]), "LOSwind")
+    # same flags, different winds
+    assert not rd.same_values(old, dict(old, LOSwind=[1.0, np.nan, 4.0]), "LOSwind")
+    assert not rd.same_values({}, {}, "LOSwind")
+
+
 def test_expected_T_flag():
     assert rd.expected_T_flag("ok") == 0
     assert rd.expected_T_flag("flag") == 1

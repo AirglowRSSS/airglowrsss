@@ -112,10 +112,17 @@ def fit_health(res, max_sigma=50.0):
 _LOG_PATTERN = re.compile(r"(?i)flag|calibration|doppler|cent(er|re)|sigma|zen ref|laser drift|cloud thresh|baseline")
 
 
+_REFLAG_MARKER = "Rerunning processing to obtain new cloud"      # process_instr(use_npz=True)
+
+
 def flag_log_lines(text, limit=60):
     """The lines of a processing log about flags, calibration, centre and
-    Doppler reference (first `limit`)."""
-    lines = [l.strip() for l in (text or "").splitlines() if _LOG_PATTERN.search(l)]
+    Doppler reference (first `limit`). A re-flag appends to the night's log: then
+    only the latest re-flag is read, or the original fit's lines fill the limit."""
+    text = text or ""
+    if _REFLAG_MARKER in text:
+        text = text[text.rindex(_REFLAG_MARKER):]
+    lines = [l.strip() for l in text.splitlines() if _LOG_PATTERN.search(l)]
     return lines[:limit]
 
 
@@ -275,6 +282,27 @@ def reflag_local(source, instrument, date, tag, workdir, gate="lookup", cloud_me
     return {"old": old, "new": new, "thresh": thresh, "log": log, "gate": gate, "verdict": verdict}
 
 
+def same_values(old, new, key):
+    """True when an array of two FPI_Results is identical (NaNs compare equal).
+    Flag counts cannot show this: a new cloud threshold changes the wind flags
+    and leaves the winds alone."""
+    a, b = _arr(old, key), _arr(new, key)
+    return len(a) > 0 and np.array_equal(a, b, equal_nan=True)
+
+
+def _n_changed(old, new, key):
+    """Number of samples whose value differs, or None when the arrays do not match up."""
+    a, b = _arr(old, key), _arr(new, key)
+    return int(np.sum(a != b)) if len(a) == len(b) else None
+
+
+def calibration_line(log):
+    """The last 'Calibration: ... -> Tn' line of a processing log (what the
+    calibration alone does to the T flag), or None."""
+    lines = [l.strip() for l in (log or "").splitlines() if "Calibration:" in l]
+    return lines[-1] if lines else None
+
+
 def reflag_job(args):
     """Process-pool job: reflag_local for one line of one night with a read-only
     source, returning a small summary (the results themselves stay in the work
@@ -293,7 +321,11 @@ def reflag_job(args):
                     "T012 old": _flag_counts(old, "temp"), "T012 new": _flag_counts(new, "temp"),
                     "W012 old": _flag_counts(old, "wind"), "W012 new": _flag_counts(new, "wind"),
                     "median T old": nightly_T(old)["median"], "median T new": nightly_T(new)["median"],
-                    "log": flag_log_lines(r["log"])})
+                    "winds identical": same_values(old, new, "LOSwind"), "T identical": same_values(old, new, "T"),
+                    "W flags changed": _n_changed(old, new, "wind_quality_flag"),
+                    "cloud thresh old": old.get("cloud_thresh"), "cloud thresh new": new.get("cloud_thresh"),
+                    "calibration": calibration_line(r["log"]),
+                    "log": flag_log_lines(r["log"]), "full_log": r["log"]})
     except Exception as err:
         out["error"] = f"{type(err).__name__}: {err}"
     import matplotlib.pyplot as plt
