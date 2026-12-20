@@ -6,8 +6,11 @@ median-stacked, so a few bright images (twilight, moon, cloud) cannot dominate.
 The centre comes from the stack by the laser's own method (FPI.FindCenter:
 circles fitted to the bright fringes), so laser and sky centres are measured
 the same way. A second, independent estimate (the point of greatest ring
-contrast) only checks it: FindCenter can fail on faint fringes, and the two
-must agree within AGREE_PX.
+contrast) only checks it: FindCenter can fail on faint fringes. Each estimate
+is first corrected by its own offset from the laser centre (measured per
+instrument and line on laser nights, fpiinfo.get_sky_center_offset), and the
+two corrected centres must agree within AGREE_PX (AGREE_PX_UNCORRECTED when
+the offsets are not measured).
 
 On 16 laser nights of 2025 (minime05/10/11/12) FindCenter on the stacked laser
 images was within 0.03 px of the stored laser centre; on the stacked sky
@@ -16,8 +19,10 @@ line (calibration_history.choose_center removes it, from
 fpiinfo.get_sky_center_offset). The contrast method was biased by up to
 0.4 px even on laser images (minime10), so it is not used for the centre.
 FindCenter failed on 3 of 28 sky stacks (0.8 to 59 px off); the contrast
-estimate was then 0.94 px or more away, while good nights differed by at most
-0.45 px.
+estimate was then 0.95 px or more away. Uncorrected, good nights differed by up
+to 0.62 px (minime10 green), mostly from the contrast method's own bias (it puts
+the minime10 laser centre 0.38 px off in x); with each method's bias removed,
+by at most 0.35 px.
 """
 import numpy as np
 from scipy import optimize
@@ -30,7 +35,8 @@ COARSE_STEP_PX = 2
 # against nights without visible fringes (cloud, no airglow).
 MIN_CONTRAST_RATIO = 2.5
 MIN_IMAGES = 10
-AGREE_PX = 0.75              # FindCenter and the contrast estimate must agree within this
+AGREE_PX = 0.5               # the two corrected estimates must agree within this
+AGREE_PX_UNCORRECTED = 0.75  # ... or this, when the offsets are not measured
 
 
 def stack_images(sky_fns):
@@ -91,15 +97,18 @@ def circle_center(img):
     return float(cx), float(cy)
 
 
-def sky_center(sky_fns, instrument, guess, min_ratio=MIN_CONTRAST_RATIO, agree_px=AGREE_PX):
+def sky_center(sky_fns, instrument, guess, min_ratio=MIN_CONTRAST_RATIO, agree_px=AGREE_PX,
+               offset=(0.0, 0.0), contrast_offset=(0.0, 0.0)):
     """Fringe centre of the night's sky images (FindCenter on the stack).
 
-    Returns a dict: center (or None), contrast_center, contrast_ratio, n_images,
-    accepted, reason. The centre is accepted only with enough images, a clear
-    contrast peak, and FindCenter within agree_px of the contrast estimate.
+    Returns a dict: center (or None; FindCenter's, uncorrected), contrast_center,
+    contrast_ratio, n_images, agreement_px, accepted, reason. The centre is
+    accepted only with enough images, a clear contrast peak, and FindCenter less
+    offset within agree_px of the contrast estimate less contrast_offset (each
+    method's offset from the laser centre).
     """
     out = {'center': None, 'contrast_center': None, 'contrast_ratio': None, 'n_images': 0,
-           'accepted': False, 'reason': None}
+           'agreement_px': None, 'accepted': False, 'reason': None}
     if len(sky_fns) < MIN_IMAGES:
         out['reason'] = 'too_few_images'
         return out
@@ -123,7 +132,10 @@ def sky_center(sky_fns, instrument, guess, min_ratio=MIN_CONTRAST_RATIO, agree_p
         out['reason'] = 'circle_fit_failed'
         return out
     out['center'] = center
-    if not np.all(np.isfinite(center)) or np.hypot(center[0] - contrast[0], center[1] - contrast[1]) > agree_px:
+    d = float(np.hypot((center[0] - offset[0]) - (contrast[0] - contrast_offset[0]),
+                       (center[1] - offset[1]) - (contrast[1] - contrast_offset[1])))
+    out['agreement_px'] = d if np.isfinite(d) else None
+    if not np.isfinite(d) or d > agree_px:
         out['reason'] = 'methods_disagree'
         return out
     out['accepted'] = True

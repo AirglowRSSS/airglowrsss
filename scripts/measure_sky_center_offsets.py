@@ -7,7 +7,11 @@ one night at a time per worker, and are deleted after use.
 
 Prints a table, and the entries to paste into fpiinfo._sky_center_offsets for
 the segments that pass (enough nights, stacked-laser control within 0.1 px,
-night-to-night spread within 0.15 px). Writes every night's numbers with --csv.
+night-to-night spread within 0.15 px), with the contrast estimate's offset
+('<line>_contrast') where it too is consistent (spread within 0.3 px).
+'agreement max' is how far apart the two corrected estimates came on the
+segment's nights: it should stay below sky_center.AGREE_PX (0.5 px).
+Writes every night's numbers with --csv.
 
 Example:
   python scripts/measure_sky_center_offsets.py -i minime05,minime10,minime11,minime12 \\

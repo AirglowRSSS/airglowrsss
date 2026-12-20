@@ -278,6 +278,23 @@ def test_sky_center_uses_circles_checked_by_contrast(monkeypatch):
     monkeypatch.setattr(sc, "circle_center", lambda im: (158.0, 148.6))
     out = sc.sky_center(["a"] * 20, inst, (150, 150))
     assert not out["accepted"] and out["reason"] == "methods_disagree" and out["center"] == (158.0, 148.6)
+    assert out["agreement_px"] == pytest.approx(6.7, abs=0.15)
+
+
+def test_sky_center_compares_corrected_estimates(monkeypatch):
+    """Each estimate less its own offset from the laser centre must agree within agree_px."""
+    monkeypatch.setattr(sc, "stack_images", lambda fns: (np.zeros((4, 4)), 20))
+    monkeypatch.setattr(sc, "find_center", lambda img, ins, g: ((99.6, 100.1), 1.0, 3.5))   # contrast: -0.4 px bias
+    monkeypatch.setattr(sc, "circle_center", lambda img: (100.1, 100.3))                    # FindCenter: +0.1, +0.2
+    out = sc.sky_center(["a"] * 20, {}, (100, 100))                                         # 0.54 px apart raw
+    assert not out["accepted"] and out["agreement_px"] == pytest.approx(np.hypot(0.5, 0.2))
+    out = sc.sky_center(["a"] * 20, {}, (100, 100), offset=(0.1, 0.2), contrast_offset=(-0.4, 0.0))
+    assert out["accepted"] and out["agreement_px"] == pytest.approx(0.0, abs=1e-9)
+    assert out["center"] == (100.1, 100.3)                       # returned uncorrected; choose_center corrects it
+    # a failed FindCenter is still caught after the correction
+    monkeypatch.setattr(sc, "circle_center", lambda img: (100.9, 100.6))
+    out = sc.sky_center(["a"] * 20, {}, (100, 100), offset=(0.1, 0.2), contrast_offset=(-0.4, 0.0))
+    assert not out["accepted"] and out["reason"] == "methods_disagree"
 
 
 def test_sky_center_offset_lookup(monkeypatch):
@@ -340,13 +357,18 @@ def test_no_laser_calibration_uses_history_and_sky_centre(monkeypatch):
     inst = {"default_params": dict(PARAMS, center=(255.0, 260.0), I=1, B=1), "nominal_t": 0.5}
     cal = {"params": dict(PARAMS, b0=2.3), "center": [256.0, 261.0], "night": "20250101",
            "age_days": 4, "across_break": False}
-    monkeypatch.setattr(FPIprocess.sky_center, "sky_center",
-                        lambda fns, i, g: {"center": (256.8, 261.0), "contrast_ratio": 3.6,
-                                           "n_images": 50, "accepted": True, "reason": None})
+    calls = []
+
+    def fake_sky_center(fns, i, g, **k):
+        calls.append(k)
+        return {"center": (256.8, 261.0), "contrast_center": (256.5, 261.0), "contrast_ratio": 3.6,
+                "n_images": 50, "agreement_px": 0.1, "accepted": True, "reason": None}
+    monkeypatch.setattr(FPIprocess.sky_center, "sky_center", fake_sky_center)
     log = Log()
     import datetime
     monkeypatch.setitem(FPIprocess.fpiinfo._sky_center_offsets, "minime05",
-                        [(datetime.datetime(2025, 1, 1), {"red": (0.3, -0.1)}, "test")])
+                        [(datetime.datetime(2025, 1, 1), {"red": (0.3, -0.1), "red_contrast": (-0.2, 0.0),
+                                                          "green": (0.0, 0.2)}, "test")])
     out, info = FPIprocess._no_laser_calibration(inst, cal, ["f"] * 50, log, log, "minime05",
                                                  sky_line_tag="XR", dn=datetime.datetime(2025, 6, 1))
     assert out["default_params"]["b0"] == 2.3
@@ -354,12 +376,23 @@ def test_no_laser_calibration_uses_history_and_sky_centre(monkeypatch):
     assert "calibration centre (256.00, 261.00)" in log.text
     assert info["calibration_source"] == "history" and info["center_source"] == "sky"
     assert info["sky_center_offset"] == [0.3, -0.1] and info["sky_center_offset_measured"]
+    # both offsets measured: the check compares corrected estimates, with the tight limit
+    assert calls[-1] == {"agree_px": 0.5, "offset": (0.3, -0.1), "contrast_offset": (-0.2, 0.0)}
+    assert info["sky_center_contrast_offset"] == [-0.2, 0.0] and info["sky_center_agree_limit_px"] == 0.5
     assert info["center_disagreement_px"] == pytest.approx(np.hypot(0.5, 0.1)) and not info["center_break"]
     assert not log.warnings
 
-    # green has no measured offset: the sky centre is used uncorrected, with a warning
+    # green: the sky offset is applied, but without a contrast offset the check is uncorrected and wider
     log = Log()
     out, info = FPIprocess._no_laser_calibration(inst, cal, ["f"] * 50, log, log, "minime05",
+                                                 sky_line_tag="XG", dn=datetime.datetime(2025, 6, 1))
+    assert out["default_params"]["center"] == pytest.approx((256.8, 260.8))
+    assert calls[-1] == {"agree_px": 0.75, "offset": (0.0, 0.0), "contrast_offset": (0.0, 0.0)}
+    assert not log.warnings
+
+    # nothing measured (another instrument): sky centre used uncorrected, with a warning
+    log = Log()
+    out, info = FPIprocess._no_laser_calibration(inst, cal, ["f"] * 50, log, log, "minime10",
                                                  sky_line_tag="XG", dn=datetime.datetime(2025, 6, 1))
     assert out["default_params"]["center"] == (256.8, 261.0) and not info["sky_center_offset_measured"]
     assert log.warnings[0]["label"] == "warning:sky_center_offset"

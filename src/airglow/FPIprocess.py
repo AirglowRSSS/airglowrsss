@@ -319,12 +319,18 @@ def _no_laser_calibration(instrument, calibration, sky_fns, logfile, warning_log
     calib_center = tuple(instrument['default_params']['center'])
     line = fpi_names.line_of(sky_line_tag) if sky_line_tag else None
     offset, measured = ((0.0, 0.0), False)
+    c_offset, c_measured = ((0.0, 0.0), False)
     if line and dn is not None:
         offset, measured = fpiinfo.get_sky_center_offset(instr_name, line, dn)
+        c_offset, c_measured = fpiinfo.get_sky_center_offset(instr_name, line + '_contrast', dn)
+    corrected = measured and c_measured
+    agree_px = sky_center.AGREE_PX if corrected else sky_center.AGREE_PX_UNCORRECTED
     sky = None
     if sky_fns:
         try:
-            sky = sky_center.sky_center(sky_fns, instrument, calib_center)
+            sky = sky_center.sky_center(sky_fns, instrument, calib_center, agree_px=agree_px,
+                                        offset=offset if corrected else (0.0, 0.0),
+                                        contrast_offset=c_offset if corrected else (0.0, 0.0))
         except Exception as e:
             logfile.write(stamp() + 'Sky-fringe centre failed (%s); using the calibration centre.\n' % e)
     center, source, dist, sky_break = calibration_history.choose_center(calib_center, sky, offset)
@@ -345,15 +351,20 @@ def _no_laser_calibration(instrument, calibration, sky_fns, logfile, warning_log
         'sky_center_status': None if sky is None else ('accepted' if sky['accepted'] else sky['reason']),
         'sky_center_offset': [float(v) for v in offset],
         'sky_center_offset_measured': bool(measured),
+        'sky_center_contrast_offset': [float(v) for v in c_offset],
+        'sky_center_agreement_px': None if sky is None else sky.get('agreement_px'),
+        'sky_center_agree_limit_px': agree_px,
         'center_disagreement_px': dist,
         'center_break': bool(sky_break),
     })
     if sky is not None:
-        logfile.write(stamp() + 'Sky-fringe centre %s (contrast estimate %s, ratio %s, %s); offset (%.2f, %.2f)%s; '
+        logfile.write(stamp() + 'Sky-fringe centre %s (contrast estimate %s, ratio %s; methods %s apart, limit %.2f; %s); '
+                                'offset (%.2f, %.2f)%s; '
                                 'calibration centre (%.2f, %.2f); using the %s centre (%.2f, %.2f)%s.\n'
                       % ('(%.2f, %.2f)' % tuple(sky['center']) if sky['center'] else 'none',
                          '(%.2f, %.2f)' % tuple(sky['contrast_center']) if sky.get('contrast_center') else 'none',
                          'n/a' if sky['contrast_ratio'] is None else '%.2f' % sky['contrast_ratio'],
+                         'n/a' if sky.get('agreement_px') is None else '%.2f px' % sky['agreement_px'], agree_px,
                          info['sky_center_status'], offset[0], offset[1], '' if measured else ' (not measured)',
                          calib_center[0], calib_center[1], 'sky' if source == 'sky' else 'calibration',
                          center[0], center[1], '' if dist is None else ', %.2f px from the calibration' % dist))

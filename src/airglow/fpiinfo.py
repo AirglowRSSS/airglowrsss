@@ -1894,9 +1894,13 @@ def get_calibration_breaks(instr_name):
 # good laser nights by scripts/measure_sky_center_offsets.py. A night without
 # a laser uses its own sky centre less this offset (sky_center.py,
 # calibration_history.choose_center), so it is centred like the laser nights.
+# '<line>_contrast' is the same for the contrast estimate that checks it
+# (sky_center.find_center, which has a bias of its own); without it the check
+# uses the wider sky_center.AGREE_PX_UNCORRECTED.
 # The offset may change at a calibration break (realignment), so each entry
 # holds from its start date to the next entry's.
-#   {instrument: [(start datetime, {'red': (dx, dy), 'green': (dx, dy)}, note), ...]}
+#   {instrument: [(start datetime, {'red': (dx, dy), 'red_contrast': (dx, dy),
+#                                    'green': (dx, dy), 'green_contrast': (dx, dy)}, note), ...]}
 # An instrument or line without an entry is unmeasured: the offset is taken as
 # zero, with a warning, and refit_fpi_nights.py --write refuses the night.
 _sky_center_offsets = {
@@ -1905,7 +1909,8 @@ _sky_center_offsets = {
 
 def get_sky_center_offset(instr_name, line, dn):
     """((dx, dy), measured) for one line ('red' or 'green') on datetime dn:
-    the sky-minus-laser centre offset in force then, or ((0, 0), False)."""
+    the sky-minus-laser centre offset in force then, or ((0, 0), False).
+    line 'red_contrast' / 'green_contrast': the contrast estimate's offset."""
     entries = sorted((e for e in _sky_center_offsets.get(instr_name, []) if e[0] <= dn), key=lambda e: e[0])
     if entries and line in entries[-1][1]:
         dx, dy = entries[-1][1][line]
