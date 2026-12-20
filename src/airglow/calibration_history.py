@@ -56,9 +56,7 @@ JUMP_MAX_MAD = 6.0
 JUMP_FLOOR = {"a1": 0.002, "b0": 0.005, "cx": 0.02, "cy": 0.02}
 BREAK_PX = 3.0
 
-SWITCH_PX = 0.5              # use the sky centre when it differs from the calibration centre by more
-FRESH_DAYS = 30              # T flag 0 up to this age
-OLD_DAYS = 365               # T flag 1 up to this age, 2 beyond
+OLD_DAYS = 365               # a history calibration gives T1 up to this age, T2 beyond
 
 
 # ---------------------------------------------------------------------------
@@ -299,17 +297,22 @@ def _calibration(rec, date, across_break):
             "age_days": abs(_days(date, rec["date"])), "across_break": bool(across_break)}
 
 
-def t_flag(calibration_source, age_days=None, across_break=False, sky_break=False):
-    """Temperature quality flag implied by where the calibration came from."""
+def t_flag(calibration_source, age_days=None, across_break=False, sky_break=False, sky_centre=True):
+    """Temperature quality flag implied by where the calibration came from.
+
+    A night without its own laser is T1 at best, whatever the calibration's
+    age: on minime12 (Dec 2025) a calibration from days before was 54-121 K
+    off, and with the night's own parameters a no-laser fit still differs from
+    the laser fit by up to ~30 K. T2 when the calibration is over OLD_DAYS
+    old, lies across a calibration break, or the fringe centre could not be
+    found from the night's sky (sky_centre False: the calibration's centre was
+    used, which may be ~0.5 px and tens of K off)."""
     if calibration_source == "laser":
         return 0
-    if calibration_source != "history" or across_break or sky_break or age_days is None:
+    if (calibration_source != "history" or across_break or sky_break or not sky_centre
+            or age_days is None or age_days > OLD_DAYS):
         return 2
-    if age_days <= FRESH_DAYS:
-        return 0
-    if age_days <= OLD_DAYS:
-        return 1
-    return 2
+    return 1
 
 
 def apply_calibration(instrument, calibration=None, center=None):
@@ -331,15 +334,19 @@ def apply_calibration(instrument, calibration=None, center=None):
     return inst
 
 
-def choose_center(calibration_center, sky):
+def choose_center(calibration_center, sky, offset=(0.0, 0.0)):
     """(centre, source, disagreement_px, sky_break) from the calibration centre
-    and the sky_center.sky_center() result."""
+    and the sky_center.sky_center() result.
+
+    An accepted sky centre is always used, less the instrument's offset of the
+    sky centre from the laser centre for this line (fpiinfo.get_sky_center_offset),
+    so a night without a laser is centred like the laser nights. sky_break: it
+    lies more than BREAK_PX from the calibration's centre (the instrument moved)."""
     if sky is None or not sky.get("accepted"):
         return tuple(calibration_center), "calibration", None, False
-    d = float(np.hypot(sky["center"][0] - calibration_center[0], sky["center"][1] - calibration_center[1]))
-    if d > SWITCH_PX:
-        return tuple(sky["center"]), "sky", d, d > BREAK_PX
-    return tuple(calibration_center), "calibration", d, False
+    c = (float(sky["center"][0] - offset[0]), float(sky["center"][1] - offset[1]))
+    d = float(np.hypot(c[0] - calibration_center[0], c[1] - calibration_center[1]))
+    return c, "sky", d, d > BREAK_PX
 
 
 def pick_night_npz(keys, instrument):

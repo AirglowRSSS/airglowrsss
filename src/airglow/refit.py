@@ -126,15 +126,27 @@ def candidate_nights(source, instrument, start, end, which=("no-laser", "suspect
     return sorted(out, key=lambda n: n["date"])
 
 
+def sky_offsets_missing(instrument, date):
+    """Lines of the night's expected sky tags with no measured sky-centre offset
+    (fpiinfo.get_sky_center_offset); such a night's centre would be uncorrected."""
+    day = _d(date)
+    tags = fpiinfo.get_instr_info(instrument, day).get("expected_tags") or ["XR"]
+    lines = sorted({fpi_names.line_of(t) for t in tags if fpi_names.line_of(t)})
+    return [l for l in lines if not fpiinfo.get_sky_center_offset(instrument, l, day)[1]]
+
+
 def plan(source, instrument, nights, search="nearest", cloud_method="seasonal"):
-    """Add each night's calibration choice and cloud thresholds (reads only)."""
+    """Add each night's calibration choice, cloud thresholds and the lines
+    without a measured sky-centre offset (reads only)."""
     for n in nights:
+        n["offset_missing"] = sky_offsets_missing(instrument, n["date"])
         cal = calibration_history.find_calibration(source.client, source.bucket, instrument, n["site"],
                                                    n["date"], search=search)
         n["calibration"] = cal
         base, thresh, src = cloud_baseline.site_baseline(source.client, source.bucket, n["site"], n["date"],
                                                          method=cloud_method, cache=True)
         n["cloud"] = (base, thresh, src)
+        # assumes the night's sky fringes give a centre; T2 otherwise
         n["t_flag"] = (calibration_history.t_flag("history", cal["age_days"], cal["across_break"])
                        if cal else 2)
     return nights

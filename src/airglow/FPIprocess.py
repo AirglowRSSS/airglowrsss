@@ -287,12 +287,15 @@ def query2(sql_cmd, params=None, mysql: MySQLResource = None):
         return rows
 
 
-def _no_laser_calibration(instrument, calibration, sky_fns, logfile, warning_log, instr_name):
+def _no_laser_calibration(instrument, calibration, sky_fns, logfile, warning_log, instr_name,
+                          sky_line_tag=None, dn=None):
     """Instrument parameters for a night without a usable laser, and their provenance.
 
     calibration: an earlier laser night's calibration (calibration_history), or
-    None for default_params. The centre comes from the night's sky fringes when
-    they disagree with the calibration's centre by more than SWITCH_PX.
+    None for default_params. The centre comes from the night's own sky fringes
+    (sky_center.sky_center), less the instrument's sky-minus-laser offset for
+    this line (fpiinfo.get_sky_center_offset); the calibration's centre only
+    when the sky fringes give no reliable centre (the temperatures are then T2).
     """
     stamp = lambda: datetime.datetime.now().strftime('%m/%d/%Y %H:%M:%S %p: ')
     if calibration is not None:
@@ -314,30 +317,46 @@ def _no_laser_calibration(instrument, calibration, sky_fns, logfile, warning_log
                         label='warning:calibration_default')
 
     calib_center = tuple(instrument['default_params']['center'])
+    line = fpi_names.line_of(sky_line_tag) if sky_line_tag else None
+    offset, measured = ((0.0, 0.0), False)
+    if line and dn is not None:
+        offset, measured = fpiinfo.get_sky_center_offset(instr_name, line, dn)
     sky = None
     if sky_fns:
         try:
             sky = sky_center.sky_center(sky_fns, instrument, calib_center)
         except Exception as e:
             logfile.write(stamp() + 'Sky-fringe centre failed (%s); using the calibration centre.\n' % e)
-    center, source, dist, sky_break = calibration_history.choose_center(calib_center, sky)
+    center, source, dist, sky_break = calibration_history.choose_center(calib_center, sky, offset)
     if source == 'sky':
         instrument = calibration_history.apply_calibration(instrument, center=center)
+        if not measured:
+            warning_log.add(message='No sky-centre offset measured for %s %s light (fpiinfo._sky_center_offsets); '
+                                    'the sky centre was used uncorrected.' % (instr_name, line or sky_line_tag),
+                            title='Sky-centre offset not measured',
+                            label='warning:sky_center_offset')
     info.update({
         'center_source': 'sky' if source == 'sky' else info['calibration_source'],
+        'center_used': [float(v) for v in center],
         'sky_center': None if sky is None or sky['center'] is None else [float(v) for v in sky['center']],
+        'sky_center_contrast': None if sky is None or sky.get('contrast_center') is None
+        else [float(v) for v in sky['contrast_center']],
         'sky_center_ratio': None if sky is None else sky['contrast_ratio'],
         'sky_center_status': None if sky is None else ('accepted' if sky['accepted'] else sky['reason']),
+        'sky_center_offset': [float(v) for v in offset],
+        'sky_center_offset_measured': bool(measured),
         'center_disagreement_px': dist,
         'center_break': bool(sky_break),
     })
     if sky is not None:
-        logfile.write(stamp() + 'Sky-fringe centre %s (contrast ratio %s, %s); calibration centre (%.2f, %.2f); using the %s centre%s.\n'
+        logfile.write(stamp() + 'Sky-fringe centre %s (contrast estimate %s, ratio %s, %s); offset (%.2f, %.2f)%s; '
+                                'calibration centre (%.2f, %.2f); using the %s centre (%.2f, %.2f)%s.\n'
                       % ('(%.2f, %.2f)' % tuple(sky['center']) if sky['center'] else 'none',
+                         '(%.2f, %.2f)' % tuple(sky['contrast_center']) if sky.get('contrast_center') else 'none',
                          'n/a' if sky['contrast_ratio'] is None else '%.2f' % sky['contrast_ratio'],
-                         info['sky_center_status'], calib_center[0], calib_center[1],
-                         'sky' if source == 'sky' else 'calibration',
-                         '' if dist is None else ' (%.2f px apart)' % dist))
+                         info['sky_center_status'], offset[0], offset[1], '' if measured else ' (not measured)',
+                         calib_center[0], calib_center[1], 'sky' if source == 'sky' else 'calibration',
+                         center[0], center[1], '' if dist is None else ', %.2f px from the calibration' % dist))
     if sky_break:
         warning_log.add(message='Sky-fringe centre of %s is %.1f px from its calibration centre: the '
                                 'instrument may have moved or been refocused (calibration break). '
@@ -360,10 +379,12 @@ def _calibration_t_flag(FPI_Results, reference):
     age = FPI_Results.get('calibration_age_days')
     across = FPI_Results.get('calibration_across_break', False)
     cbreak = FPI_Results.get('center_break', False)
-    flag = calibration_history.t_flag(source, age, across, cbreak)
+    sky_ok = FPI_Results.get('sky_center_status') == 'accepted'
+    flag = calibration_history.t_flag(source, age, across, cbreak, sky_ok)
     if source == 'history':
-        note = 'calib %s, %sd%s%s' % (FPI_Results.get('calibration_night'), age,
-                                     ', across break' if across else '', ', centre break' if cbreak else '')
+        note = 'calib %s, %sd%s%s%s' % (FPI_Results.get('calibration_night'), age,
+                                       ', across break' if across else '', ', centre break' if cbreak else '',
+                                       '' if sky_ok else ', no sky centre')
     else:
         note = 'calib default_params'
     return flag, note
@@ -591,11 +612,12 @@ def process_instr(instr_name ,year, doy,
 
     # Calibration for a night without a usable laser (P10): an earlier laser
     # night's calibration if given, else default_params; the centre from the
-    # sky fringes when it disagrees with that calibration's centre.
+    # night's own sky fringes, corrected to the laser centre's basis.
     calib_info = None
     if reference == 'zenith' and not use_npz:
         instrument, calib_info = _no_laser_calibration(
-            instrument, calibration, sky_fns if use_sky_center else [], logfile, warning_log, instr_name)
+            instrument, calibration, sky_fns if use_sky_center else [], logfile, warning_log, instr_name,
+            sky_line_tag=sky_line_tag, dn=nominal_dt)
 
     npzname = results_stub + instrsitedate + '.npz' # the name of the npz file to save to
     Diagnostic_Fig = plt.figure(dpi=300, figsize=(10,7.5)) # Figure for diagnostics to be drawn to

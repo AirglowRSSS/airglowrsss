@@ -1889,6 +1889,30 @@ def get_calibration_breaks(instr_name):
     return sorted(_calibration_breaks.get(instr_name, []))
 
 
+# Offset of the sky-fringe centre from the laser centre, per line, in pixels:
+# (sky - laser) in (x, y), measured with the same method (FPI.FindCenter) on
+# good laser nights by scripts/measure_sky_center_offsets.py. A night without
+# a laser uses its own sky centre less this offset (sky_center.py,
+# calibration_history.choose_center), so it is centred like the laser nights.
+# The offset may change at a calibration break (realignment), so each entry
+# holds from its start date to the next entry's.
+#   {instrument: [(start datetime, {'red': (dx, dy), 'green': (dx, dy)}, note), ...]}
+# An instrument or line without an entry is unmeasured: the offset is taken as
+# zero, with a warning, and refit_fpi_nights.py --write refuses the night.
+_sky_center_offsets = {
+}
+
+
+def get_sky_center_offset(instr_name, line, dn):
+    """((dx, dy), measured) for one line ('red' or 'green') on datetime dn:
+    the sky-minus-laser centre offset in force then, or ((0, 0), False)."""
+    entries = sorted((e for e in _sky_center_offsets.get(instr_name, []) if e[0] <= dn), key=lambda e: e[0])
+    if entries and line in entries[-1][1]:
+        dx, dy = entries[-1][1][line]
+        return (float(dx), float(dy)), True
+    return (0.0, 0.0), False
+
+
 def get_instr_info(instr_name, dn = datetime.datetime.now()):
     '''
     Return an instrument dictionary for instrument with name instr_name.

@@ -166,26 +166,29 @@ def test_select_marks_a_calibration_across_a_break():
 # flags, centre choice, instrument copy
 # ---------------------------------------------------------------------------
 
-@pytest.mark.parametrize("source,age,across,sky_break,flag", [
-    ("laser", None, False, False, 0),
-    ("history", 1, False, False, 0),
-    ("history", 30, False, False, 0),
-    ("history", 31, False, False, 1),
-    ("history", 365, False, False, 1),
-    ("history", 366, False, False, 2),
-    ("history", 5, True, False, 2),
-    ("history", 5, False, True, 2),
-    ("default", None, False, False, 2),
+@pytest.mark.parametrize("source,age,across,sky_break,sky_centre,flag", [
+    ("laser", None, False, False, True, 0),
+    ("history", 1, False, False, True, 1),           # no-laser nights are T1 at best, whatever the age
+    ("history", 30, False, False, True, 1),
+    ("history", 365, False, False, True, 1),
+    ("history", 366, False, False, True, 2),
+    ("history", 5, True, False, True, 2),
+    ("history", 5, False, True, True, 2),
+    ("history", 5, False, False, False, 2),          # no sky centre: the calibration's centre was used
+    ("default", None, False, False, True, 2),
 ])
-def test_t_flag(source, age, across, sky_break, flag):
-    assert ch.t_flag(source, age, across, sky_break) == flag
+def test_t_flag(source, age, across, sky_break, sky_centre, flag):
+    assert ch.t_flag(source, age, across, sky_break, sky_centre) == flag
 
 
 def test_choose_center():
     acc = lambda c: {"center": c, "accepted": True}
-    assert ch.choose_center((100, 100), acc((100.3, 100.2)))[1] == "calibration"
-    c, src, d, brk = ch.choose_center((100, 100), acc((100.6, 100.0)))
-    assert src == "sky" and c == (100.6, 100.0) and not brk
+    # an accepted sky centre is always used, however close to the calibration's
+    c, src, d, brk = ch.choose_center((100, 100), acc((100.3, 100.2)))
+    assert src == "sky" and c == (100.3, 100.2) and d == pytest.approx(np.hypot(0.3, 0.2)) and not brk
+    # less the instrument's sky-minus-laser offset
+    c, src, d, brk = ch.choose_center((100, 100), acc((100.6, 100.0)), offset=(0.2, -0.1))
+    assert c == pytest.approx((100.4, 100.1)) and d == pytest.approx(np.hypot(0.4, 0.1))
     assert ch.choose_center((100, 100), acc((104.0, 100.0)))[3]
     assert ch.choose_center((100, 100), {"center": (110, 100), "accepted": False})[1] == "calibration"
     assert ch.choose_center((100, 100), None)[1] == "calibration"
@@ -258,6 +261,41 @@ def test_find_center_recovers_ring_centre():
     assert ratio > 3
 
 
+def test_circle_center_recovers_ring_centre():
+    cx, cy = sc.circle_center(rings(shape=(300, 300), center=(151.3, 148.6), period=1500.0) - 100)
+    assert abs(cx - 151.3) < 0.1 and abs(cy - 148.6) < 0.1
+
+
+def test_sky_center_uses_circles_checked_by_contrast(monkeypatch):
+    img = rings(shape=(300, 300), center=(151.3, 148.6), period=1500.0)
+    inst = {"N": 80, "N0": 0, "N1": 80}
+    monkeypatch.setattr(sc, "stack_images", lambda fns: (img, 20))
+    out = sc.sky_center(["a"] * 20, inst, (150, 150))
+    assert out["accepted"] and out["reason"] is None
+    assert np.hypot(out["center"][0] - 151.3, out["center"][1] - 148.6) < 0.1
+    assert out["contrast_center"] is not None
+    # FindCenter far from the contrast estimate (a failed circle fit): not accepted
+    monkeypatch.setattr(sc, "circle_center", lambda im: (158.0, 148.6))
+    out = sc.sky_center(["a"] * 20, inst, (150, 150))
+    assert not out["accepted"] and out["reason"] == "methods_disagree" and out["center"] == (158.0, 148.6)
+
+
+def test_sky_center_offset_lookup(monkeypatch):
+    import datetime
+    from airglow import fpiinfo
+    monkeypatch.setitem(fpiinfo._sky_center_offsets, "minime10", [
+        (datetime.datetime(2024, 9, 5), {"red": (-0.15, 0.0), "green": (0.0, 0.2)}, "a"),
+        (datetime.datetime(2025, 10, 27), {"red": (-0.1, 0.05)}, "b")])
+    get = fpiinfo.get_sky_center_offset
+    assert get("minime10", "red", datetime.datetime(2025, 1, 1)) == ((-0.15, 0.0), True)
+    assert get("minime10", "green", datetime.datetime(2025, 1, 1)) == ((0.0, 0.2), True)
+    assert get("minime10", "red", datetime.datetime(2025, 12, 1)) == ((-0.1, 0.05), True)
+    # green not measured in the newer segment, nothing before the first entry, unknown instrument
+    assert get("minime10", "green", datetime.datetime(2025, 12, 1)) == ((0.0, 0.0), False)
+    assert get("minime10", "red", datetime.datetime(2024, 1, 1)) == ((0.0, 0.0), False)
+    assert get("minime99", "red", datetime.datetime(2025, 1, 1)) == ((0.0, 0.0), False)
+
+
 def test_sky_center_needs_enough_images(monkeypatch):
     out = sc.sky_center(["a"] * 3, {"N": 60, "N0": 0, "N1": 60}, (100, 100))
     assert not out["accepted"] and out["reason"] == "too_few_images"
@@ -289,10 +327,12 @@ def test_calibration_t_flag_from_results():
     assert _calibration_t_flag({"reference": "laser"}, "zenith")[0] == 0
     assert _calibration_t_flag({"reference": "zenith"}, "zenith")[0] == 2          # pre-P10 npz: default_params
     fresh = {"reference": "zenith", "calibration_source": "history", "calibration_age_days": 12,
-             "calibration_night": "20250101"}
-    assert _calibration_t_flag(fresh, "zenith")[0] == 0
-    assert _calibration_t_flag(dict(fresh, calibration_age_days=90), "zenith")[0] == 1
+             "calibration_night": "20250101", "sky_center_status": "accepted"}
+    assert _calibration_t_flag(fresh, "zenith")[0] == 1
+    assert _calibration_t_flag(dict(fresh, calibration_age_days=400), "zenith")[0] == 2
     assert _calibration_t_flag(dict(fresh, center_break=True), "zenith")[0] == 2
+    flag, note = _calibration_t_flag(dict(fresh, sky_center_status="low_contrast"), "zenith")
+    assert flag == 2 and "no sky centre" in note
 
 
 def test_no_laser_calibration_uses_history_and_sky_centre(monkeypatch):
@@ -304,13 +344,25 @@ def test_no_laser_calibration_uses_history_and_sky_centre(monkeypatch):
                         lambda fns, i, g: {"center": (256.8, 261.0), "contrast_ratio": 3.6,
                                            "n_images": 50, "accepted": True, "reason": None})
     log = Log()
-    out, info = FPIprocess._no_laser_calibration(inst, cal, ["f"] * 50, log, log, "minime05")
+    import datetime
+    monkeypatch.setitem(FPIprocess.fpiinfo._sky_center_offsets, "minime05",
+                        [(datetime.datetime(2025, 1, 1), {"red": (0.3, -0.1)}, "test")])
+    out, info = FPIprocess._no_laser_calibration(inst, cal, ["f"] * 50, log, log, "minime05",
+                                                 sky_line_tag="XR", dn=datetime.datetime(2025, 6, 1))
     assert out["default_params"]["b0"] == 2.3
-    assert out["default_params"]["center"] == (256.8, 261.0)
+    assert out["default_params"]["center"] == pytest.approx((256.5, 261.1))     # sky centre less the red offset
     assert "calibration centre (256.00, 261.00)" in log.text
     assert info["calibration_source"] == "history" and info["center_source"] == "sky"
-    assert info["center_disagreement_px"] == pytest.approx(0.8) and not info["center_break"]
+    assert info["sky_center_offset"] == [0.3, -0.1] and info["sky_center_offset_measured"]
+    assert info["center_disagreement_px"] == pytest.approx(np.hypot(0.5, 0.1)) and not info["center_break"]
     assert not log.warnings
+
+    # green has no measured offset: the sky centre is used uncorrected, with a warning
+    log = Log()
+    out, info = FPIprocess._no_laser_calibration(inst, cal, ["f"] * 50, log, log, "minime05",
+                                                 sky_line_tag="XG", dn=datetime.datetime(2025, 6, 1))
+    assert out["default_params"]["center"] == (256.8, 261.0) and not info["sky_center_offset_measured"]
+    assert log.warnings[0]["label"] == "warning:sky_center_offset"
 
 
 def test_no_laser_calibration_without_history_warns(monkeypatch):

@@ -119,6 +119,7 @@ def main():
                      "age_days": cal["age_days"] if cal else None,
                      "across_break": cal["across_break"] if cal else None,
                      "t_flag": n["t_flag"],
+                     "offset_missing": ",".join(n["offset_missing"]) or None,
                      "cloud_baseline": None if n["cloud"][0] is None else round(n["cloud"][0], 1),
                      "cloud_source": n["cloud"][2]})
     table = pd.DataFrame(rows)
@@ -133,6 +134,13 @@ def main():
     if not (args.local or args.write):
         logger.info("List only: nothing fitted. Add --local DIR to refit locally, or --write to refit and upload.")
         return 0
+
+    missing = [n["date"] for n in nights if n["offset_missing"]]
+    if args.write and missing:
+        logger.error(f"No sky-centre offset measured (fpiinfo._sky_center_offsets) for {len(missing)} night(s) "
+                     f"({missing[0]} to {missing[-1]}): their centres would be uncorrected. Measure the offsets "
+                     "(scripts/measure_sky_center_offsets.py) before --write. Nothing was fitted or uploaded.")
+        return 1
 
     outdir = os.path.expanduser(args.local) if args.local else None
     jobs = [(args.env, args.instrument, n["date"], outdir, args.write, args.search, args.cloud_baseline)
