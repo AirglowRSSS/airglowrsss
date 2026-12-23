@@ -135,9 +135,26 @@ def sky_offsets_missing(instrument, date):
     return [l for l in lines if not fpiinfo.get_sky_center_offset(instrument, l, day)[1]]
 
 
+def stretch_nights(source, instrument, br, cache=None):
+    """Nights with archived results strictly between a bracket's laser nights
+    (the outage's length), or None without both."""
+    if not br or not br.get("before") or not br.get("after"):
+        return None
+    key = (br["before"], br["after"])
+    if cache is not None and key in cache:
+        return cache[key]
+    n = sum(1 for d in result_nights(source, instrument, br["before"], br["after"])
+            if br["before"] < d < br["after"])
+    if cache is not None:
+        cache[key] = n
+    return n
+
+
 def plan(source, instrument, nights, search="nearest", cloud_method="seasonal"):
-    """Add each night's calibration choice, cloud thresholds and the lines
-    without a measured sky-centre offset (reads only)."""
+    """Add each night's calibration choice, cloud thresholds, the lines
+    without a measured sky-centre offset, and what its bracket needs
+    (calibration_history.bracket_action: 'decide', 'review' or None). Reads only."""
+    lengths = {}
     for n in nights:
         n["offset_missing"] = sky_offsets_missing(instrument, n["date"])
         cal = calibration_history.find_calibration(source.client, source.bucket, instrument, n["site"],
@@ -147,6 +164,9 @@ def plan(source, instrument, nights, search="nearest", cloud_method="seasonal"):
                                                          method=cloud_method, cache=True)
         n["cloud"] = (base, thresh, src)
         n["bracket"] = (cal or {}).get("bracket")
+        n["bracket_action"] = calibration_history.bracket_action(
+            n["bracket"], stretch_nights(source, instrument, n["bracket"], lengths)
+            if (n["bracket"] or {}).get("verdict") == "differ" else None)
         # assumes the night's sky fringes give a centre; T2 otherwise
         n["t_flag"] = (calibration_history.t_flag("history", cal["age_days"], cal["across_break"],
                                                   bracket_differ=(n["bracket"] or {}).get("verdict")

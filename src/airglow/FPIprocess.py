@@ -317,11 +317,14 @@ def _no_laser_calibration(instrument, calibration, sky_fns, logfile, warning_log
                              '' if not br.get('note') else ': ' + br['note']))
         if br and br['verdict'] in calibration_history.NEEDS_DECISION:
             warning_log.add(message='The laser nights before (%s) and after (%s) the outage of %s %s: '
-                                    'the instrument probably changed. Temperatures flagged 2; choose the '
-                                    'calibration (fpiinfo._calibration_breaks or _calibration_overrides).'
+                                    'the instrument probably changed. Fitted with the nearest calibration '
+                                    '(%s), temperatures flagged 2. Inspect, then set the calibration in '
+                                    'fpiinfo._calibration_overrides (a night, before, after or nearest) or '
+                                    '_calibration_breaks, and refit (refit_fpi_nights.py --overrides).'
                                     % (br['before'], br['after'], instr_name,
                                        'disagree in ' + ', '.join(br['reasons']) if br['verdict'] == 'differ'
-                                       else 'lie on either side of a centre jump (%s px)' % br.get('center_shift_px')),
+                                       else 'lie on either side of a centre jump (%s px)' % br.get('center_shift_px'),
+                                       calibration['night']),
                             title='Calibration changed during the laser outage',
                             label='warning:calibration_bracket')
     else:

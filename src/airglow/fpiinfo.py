@@ -1891,19 +1891,36 @@ def get_calibration_breaks(instr_name):
 
 # Calibration chosen by hand for nights without a usable laser, where the
 # laser nights before and after an outage disagree (calibration_history.bracket)
-# and no single break date resolves it. Nights from start to end (inclusive)
-# use the history record of the given night.
-#   {instrument: [(start datetime, end datetime, 'YYYYMMDD', note), ...]}
+# and no single break date resolves it. Nights from first to last (inclusive,
+# 'YYYYMMDD' or datetime) use the calibration:
+#   'YYYYMMDD'  the history record of that laser night
+#   'before'    the laser night before the outage
+#   'after'     the laser night after it
+#   'nearest'   the automatic choice, inspected and accepted
+# An overridden night is no longer T2 for the bracket (age limits still apply).
+# scripts/check_calibration_brackets.py --review lists the stretches still to
+# decide, as lines to paste here; then refit them with
+# scripts/refit_fpi_nights.py -i <instrument> --overrides.
+#   {instrument: [(first, last, calibration, note), ...]}
 _calibration_overrides = {
 }
 
 
+def _as_datetime(d):
+    return d if isinstance(d, datetime.datetime) else datetime.datetime.strptime(str(d), '%Y%m%d')
+
+
+def get_calibration_overrides(instr_name):
+    """[(first datetime, last datetime, calibration, note), ...] of an instrument."""
+    return [(_as_datetime(a), _as_datetime(b), night, note)
+            for a, b, night, note in _calibration_overrides.get(instr_name, [])]
+
+
 def get_calibration_override(instr_name, date):
-    """('YYYYMMDD', note) of the calibration chosen by hand for a night
-    (YYYYMMDD or datetime), or None."""
-    if not isinstance(date, datetime.datetime):
-        date = datetime.datetime.strptime(str(date), '%Y%m%d')
-    for start, end, night, note in _calibration_overrides.get(instr_name, []):
+    """(calibration, note) chosen by hand for a night (YYYYMMDD or datetime),
+    or None. calibration: 'YYYYMMDD', 'before', 'after' or 'nearest'."""
+    date = _as_datetime(date)
+    for start, end, night, note in get_calibration_overrides(instr_name):
         if start <= date <= end:
             return night, note
     return None

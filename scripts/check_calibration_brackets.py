@@ -16,9 +16,21 @@ breaks in fpiinfo ('raw verdict': would the test have found those changes by
 itself?). Then a summary, and the spread of the scores across short gaps
 (<= 7 days), where nothing should have changed.
 
+The review log: 'action' says what an undecided stretch needs
+(calibration_history.bracket_action): 'decide' (refit_fpi_nights.py --write
+refuses it until a manual break or an override settles it) or 'review'
+(written with the nearest calibration, T2: inspect it). 'override' shows a
+calibration already chosen in fpiinfo._calibration_overrides. --review FILE
+writes the stretches still undecided, and prints them as lines to paste into
+_calibration_overrides once you choose: a laser night YYYYMMDD, 'before',
+'after' or 'nearest' (the automatic choice, accepted). Then refit them:
+  python scripts/refit_fpi_nights.py -i <instrument> --overrides            (list)
+  python scripts/refit_fpi_nights.py -i <instrument> --overrides --write
+
 Example:
   python scripts/check_calibration_brackets.py -e ~/airglow-test/airglowrsss/.env \\
-      -i minime05,minime10,minime11,minime12 --start 20210101 --end 20261215 --csv ~/airglow-test/brackets.csv
+      -i minime05,minime10,minime11,minime12 --start 20210101 --end 20261215 \\
+      --csv ~/airglow-test/brackets.csv --review ~/airglow-test/calibration_review.csv
 """
 import argparse
 import logging
@@ -73,8 +85,27 @@ def stretches(instrument, nights, records):
             row[k] = scores.get(k)
         rows.append(row)
     for r in rows:
-        r.pop("_key")
+        key = r.pop("_key")
+        br = {"verdict": r["verdict"], "center_shift_px": r["shift px"]}
+        r["action"] = ch.bracket_action(br, r["nights"])
+        ov = {fpiinfo.get_calibration_override(instrument, d) for d in (r["first"], r["last"])}
+        ov.discard(None)
+        r["override"] = "; ".join(f"{night} ({note})" for night, note in sorted(ov)) if ov else ""
     return rows
+
+
+def review_lines(df):
+    """Undecided stretches as fpiinfo._calibration_overrides entries to edit and paste."""
+    out = []
+    for instrument, g in df.groupby("instrument"):
+        out.append(f"    '{instrument}': [")
+        for r in g.to_dict("records"):
+            why = r["reasons"] or r["verdict"]
+            out.append(f"        ('{r['first']}', '{r['last']}', 'nearest',   # {r['action']}: {r['nights']} night(s), "
+                       f"before {r['before']} / after {r['after']}: {why}, centre shift {r['shift px']} px")
+            out.append("         'reviewed: <who, why>'),")
+        out.append("    ],")
+    return out
 
 
 def main():
@@ -83,6 +114,8 @@ def main():
     p.add_argument("--start", required=True, help="YYYYMMDD")
     p.add_argument("--end", required=True, help="YYYYMMDD (inclusive)")
     p.add_argument("--csv", help="Write every stretch to this CSV")
+    p.add_argument("--review", help="Write the undecided stretches (action decide or review, no override) "
+                                    "to this CSV, and print them as override entries")
     p.add_argument("--workers", type=int, default=16, help="Parallel record downloads (default 16)")
     p.add_argument("-e", "--env", default=".env")
     args = p.parse_args()
@@ -136,10 +169,31 @@ def main():
             if len(v):
                 print(f"  centre shift [px] {np.median(v):.2f} {np.percentile(v, 95):.2f} {v.max():.2f}"
                       f"   ({(v > ch.BRACKET_CENTER_MIN_PX).sum()} of {len(v)} above {ch.BRACKET_CENTER_MIN_PX:g} px)")
-            flagged = short[short.verdict.isin(ch.NEEDS_DECISION)]
+            flagged = short[short.action.notna()]
             print(f"  short gaps needing a decision: {len(flagged)} of {len(short)}"
                   + ("" if flagged.empty else ": " + ", ".join(f"{r.instrument} {r.first} ({r.reasons or r.verdict})"
                                                             for r in flagged.itertuples())))
+        todo = df[df.action.notna() & (df.override == "")]
+        done = df[df.override != ""]
+        print(f"\n=== Review log: {len(todo)} undecided stretches ({int(todo.nights.sum()) if len(todo) else 0} nights)"
+              f", {len(done)} with an override ===")
+        cols = ["instrument", "first", "last", "nights", "action", "before", "after", "gap_days", "verdict",
+                "reasons", "shift px"]
+        for action, label in (("decide", "Needs a decision before --write"),
+                              ("review", "Written with the nearest calibration (T2): inspect")):
+            g = todo[todo.action == action]
+            print(f"\n{label}: {len(g)} stretches, {int(g.nights.sum()) if len(g) else 0} nights")
+            if len(g):
+                print(g[cols].to_string(index=False))
+        if len(done):
+            print("\nAlready decided (fpiinfo._calibration_overrides):")
+            print(done[["instrument", "first", "last", "nights", "verdict", "override"]].to_string(index=False))
+        if args.review and len(todo):
+            todo[cols].to_csv(os.path.expanduser(args.review), index=False)
+            logger.info(f"Undecided stretches written to {args.review}")
+            print("\nAs fpiinfo._calibration_overrides entries (choose 'before', 'after', a laser night "
+                  "YYYYMMDD, or keep 'nearest' to accept the automatic choice):")
+            print("\n".join(review_lines(todo)))
     return 0
 
 

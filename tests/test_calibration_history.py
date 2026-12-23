@@ -538,15 +538,15 @@ def test_bracket_consistent_when_nothing_changed():
 
 
 def test_bracket_differs_when_the_instrument_changed():
-    br = ch.bracket(_outage({"b0": 0.05, "cx": 0.8}), "uao", "20250128")
+    br = ch.bracket(_outage({"b0": 0.05, "cx": 1.5}), "uao", "20250128")
     assert br["verdict"] == "differ" and set(br["reasons"]) == {"b0", "cx"}
     assert br["scores"]["b0"] > ch.BRACKET_MAX_MAD and br["scores"]["a1"] < ch.BRACKET_MAX_MAD
-    assert br["center_shift_px"] == pytest.approx(0.8, abs=0.1)
+    assert br["center_shift_px"] == pytest.approx(1.5, abs=0.1)
 
 
 def test_bracket_small_centre_move_does_not_count():
     """A centre move of a few tenths of a px scores high (small scatter) but is not a change."""
-    br = ch.bracket(_outage({"cy": 0.3}), "uao", "20250128")
+    br = ch.bracket(_outage({"cy": 0.8}), "uao", "20250128")
     assert br["scores"]["cy"] > ch.BRACKET_MAX_MAD and br["center_shift_px"] < ch.BRACKET_CENTER_MIN_PX
     assert br["verdict"] == "consistent" and not br["reasons"]
 
@@ -631,3 +631,53 @@ def test_calibration_override(monkeypatch):
     monkeypatch.setitem(fpiinfo._calibration_overrides, "minime05", [])
     cal = ch.find_calibration(s3, "b", "minime05", "uao", "20250123", search="nearest")
     assert cal["night"] == "20250120" and cal["bracket"]["verdict"] == "differ"
+
+
+
+@pytest.mark.parametrize("br, nights, action", [
+    (None, None, None),
+    ({"verdict": "consistent"}, 2, None),
+    ({"verdict": "one_sided"}, 30, None),
+    ({"verdict": "override"}, 30, None),
+    ({"verdict": "new_segment", "center_shift_px": 4.0}, 1, "decide"),
+    ({"verdict": "differ", "center_shift_px": 0.4}, 1, "review"),
+    ({"verdict": "differ", "center_shift_px": 0.4}, 4, "review"),
+    ({"verdict": "differ", "center_shift_px": 0.4}, 5, "decide"),
+    ({"verdict": "differ", "center_shift_px": 0.4}, None, "decide"),       # length unknown
+    ({"verdict": "differ", "center_shift_px": 9.9}, 1, "decide"),          # centre jumped
+])
+def test_bracket_action(br, nights, action):
+    assert ch.bracket_action(br, nights) == action
+
+
+def test_calibration_override_keywords_and_string_dates(monkeypatch):
+    from airglow import fpiinfo
+    s3 = FakeS3()
+    for r in _outage({"b0": 0.05}):
+        ch.put_record(s3, "b", r)
+    after = ch.bracket(_outage({"b0": 0.05}), "uao", "20250123")["after"]   # first passed night after the jump gate
+    assert after > "20250205"
+    for word, night in (("before", "20250120"), ("after", after), ("nearest", "20250120")):
+        monkeypatch.setitem(fpiinfo._calibration_overrides, "minime05", [("20250121", "20250204", word, "checked")])
+        assert fpiinfo.get_calibration_override("minime05", "20250123") == (word, "checked")
+        cal = ch.find_calibration(s3, "b", "minime05", "uao", "20250123", search="nearest")
+        br = cal["bracket"]
+        assert cal["night"] == night and br["verdict"] == "override" and br["automatic"] == "differ"
+        assert (br["before"], br["after"], br["note"]) == ("20250120", after, "checked")
+        assert ch.bracket_action(br, 2) is None
+    from airglow.FPIprocess import _calibration_t_flag
+    res = {"reference": "zenith", "calibration_source": "history", "calibration_age_days": 3,
+           "calibration_night": "20250120", "sky_center_status": "accepted", "calibration_bracket": br}
+    assert _calibration_t_flag(res, "zenith")[0] == 1                       # decided: no longer T2
+    monkeypatch.setitem(fpiinfo._calibration_overrides, "minime05", [("20250301", "20250310", "after", "x")])
+    with pytest.raises(ValueError, match="no such laser night"):            # nothing after
+        ch.find_calibration(s3, "b", "minime05", "uao", "20250305", search="nearest")
+
+
+def test_find_calibration_nearest_with_no_later_records():
+    """The live edge: more than 20 laser nights before, none after (was an IndexError)."""
+    s3 = FakeS3()
+    for r in build(stable(30, "20250101")).values():
+        ch.put_record(s3, "b", r)
+    cal = ch.find_calibration(s3, "b", "minime05", "uao", "20250205", search="nearest")
+    assert cal["night"] == "20250130" and cal["bracket"]["verdict"] == "one_sided"

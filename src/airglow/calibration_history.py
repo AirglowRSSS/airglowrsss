@@ -62,8 +62,11 @@ BREAK_PX = 3.0
 # the BRACKET_WINDOW passed records on each side, floored), the instrument
 # probably changed during the outage: neither side can be trusted without a
 # decision (a manual break in fpiinfo._calibration_breaks, or an override in
-# fpiinfo._calibration_overrides). Until then the night is T2 and
-# refit_fpi_nights.py --write refuses it.
+# fpiinfo._calibration_overrides). Until then the night is T2. bracket_action()
+# sorts the undecided stretches: short ones ('review') are written with the
+# nearest calibration and listed for inspection; long ones, and those across a
+# centre jump ('decide'), are refused by refit_fpi_nights.py --write. The list:
+# scripts/check_calibration_brackets.py --review.
 BRACKET_PARAMS = ("a1", "b0", "t", "cx", "cy")
 BRACKET_MAX_MAD = 6.0
 BRACKET_WINDOW = 15
@@ -71,13 +74,31 @@ BRACKET_MIN_RECORDS = 5
 BRACKET_FLOOR = dict(JUMP_FLOOR, t=5e-9)     # m; t was 12.80608 mm on both minime10 Jan and Nov 2025
 # The centre counts only if it also moved by more than this: no-laser nights take
 # their centre from their own sky, and the laser centre drifts by up to ~0.5 px
-# within a night; on 70 short gaps (<= 7 days, 2021-26) a centre score alone
-# flagged 8, a1/b0/t 4.
-BRACKET_CENTER_MIN_PX = 0.5
+# within a night. On 72 short gaps (<= 7 days, 2021-26), stretches judged
+# consistent moved up to 0.86 px (one 1.77 px); the known changes 1.7 px.
+BRACKET_CENTER_MIN_PX = 1.0
+# Longest undecided 'differ' stretch (nights) written without a decision.
+REVIEW_MAX_NIGHTS = 4
 # Verdicts that need a decision (a manual break or an override) before --write:
 # 'differ', and 'new_segment' (the next laser night is past an automatic break,
 # a centre jump > BREAK_PX: the instrument changed during the outage).
 NEEDS_DECISION = ("differ", "new_segment")
+
+
+def bracket_action(br, nights=None):
+    """What an undecided bracket needs: 'decide' (a manual break or an override
+    before --write: a new segment, a centre shift > BREAK_PX, or a 'differ'
+    stretch of more than REVIEW_MAX_NIGHTS nights or of unknown length),
+    'review' (a short 'differ' stretch: written with the nearest calibration,
+    T2, and listed for inspection), or None."""
+    v = (br or {}).get("verdict")
+    if v == "new_segment":
+        return "decide"
+    if v != "differ":
+        return None
+    if nights is None or nights > REVIEW_MAX_NIGHTS or (br.get("center_shift_px") or 0) > BREAK_PX:
+        return "decide"
+    return "review"
 
 # A history calibration gives T1 up to this age, T2 beyond. minime10 nights
 # refitted with a calibration 141-148 days old (across the Nov 2025 - Apr 2026
@@ -549,23 +570,36 @@ def record_laser_night(s3_client, bucket, fpi_results, instrument, site, date, s
 
 
 def find_calibration(s3_client, bucket, instrument, site, date, search="backward",
-                     prefix=PREFIX, years_back=3):
+                     prefix=PREFIX, years_back=3, use_override=True):
     """The calibration select() picks from the stored records, downloading them
     in growing batches outward from the night until the choice is settled.
-    A manual override (fpiinfo.get_calibration_override) takes precedence."""
+    A manual override (fpiinfo.get_calibration_override) takes precedence: a
+    night YYYYMMDD, or 'before' / 'after' (the laser night on that side of the
+    outage) or 'nearest' (the automatic choice, reviewed and accepted)."""
     date = _date_str(date)
     y = int(date[:4])
     from airglow import fpiinfo
-    override = fpiinfo.get_calibration_override(instrument, date)
+    override = fpiinfo.get_calibration_override(instrument, date) if use_override else None
     if override is not None:
         night, note = override
+        br = {}
+        if night in ("before", "after", "nearest"):
+            auto = find_calibration(s3_client, bucket, instrument, site, date, search="nearest",
+                                    prefix=prefix, years_back=years_back, use_override=False)
+            br = (auto or {}).get("bracket") or {}
+            chosen = (auto or {}).get("night") if night == "nearest" else br.get(night)
+            if chosen is None:
+                raise ValueError(f"calibration override '{night}' for {instrument} {date}: no such laser night")
+            night = chosen
         okeys = list_dates(s3_client, bucket, instrument, [int(night[:4])], prefix)
         rec = get_record(s3_client, bucket, okeys[night]) if night in okeys else None
         if rec is None:
             raise ValueError(f"calibration override for {instrument} {date}: no record for {night}")
         cal = _calibration(rec, date, across_break=False)
-        cal["bracket"] = {"before": None, "after": None, "gap_days": None, "scores": {},
-                          "verdict": "override", "reasons": [], "note": note}
+        cal["bracket"] = {"before": br.get("before"), "after": br.get("after"), "gap_days": br.get("gap_days"),
+                          "scores": br.get("scores", {}), "center_shift_px": br.get("center_shift_px"),
+                          "verdict": "override", "reasons": br.get("reasons", []), "note": note,
+                          "automatic": br.get("verdict")}
         return cal
     keys = list_dates(s3_client, bucket, instrument,
                       range(y - years_back, y + (2 if search == "nearest" else 1)), prefix)
@@ -587,7 +621,8 @@ def find_calibration(s3_client, bucket, instrument, site, date, search="backward
         # A same-segment choice cannot be beaten by records further out, except
         # that a later record could be nearer than the earlier one found so far.
         if cal is not None and (not cal["across_break"] or exhausted):
-            if search != "nearest" or exhausted or cal["age_days"] <= _days(after[min(n, len(after)) - 1], date):
+            if (search != "nearest" or exhausted or not after       # nothing later can be nearer
+                    or cal["age_days"] <= _days(after[min(n, len(after)) - 1], date)):
                 return cal
         if exhausted:
             return cal

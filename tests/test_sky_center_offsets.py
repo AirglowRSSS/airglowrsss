@@ -135,3 +135,24 @@ def test_bracket_stretches_group_nights(monkeypatch):
     assert [(r["first"], r["last"], r["nights"]) for r in rows] == [("20250121", "20250122", 2),
                                                                     ("20250212", "20250212", 1)]
     assert rows[0]["b0"] == 9.0 and rows[0]["reasons"] == "b0" and rows[1]["why"] == "laser unusable"
+    assert [r["action"] for r in rows] == ["review", "review"] and rows[0]["override"] == ""
+    monkeypatch.setitem(fpiinfo._calibration_overrides, "minime05", [("20250121", "20250122", "after", "ok")])
+    rows = cb.stretches("minime05", [(f"202501{d}", "no record") for d in range(21, 27)], {})
+    assert rows[0]["nights"] == 6 and rows[0]["action"] == "decide" and rows[0]["override"] == "after (ok)"
+    lines = cb.review_lines(pd.DataFrame(rows))
+    assert lines[0] == "    'minime05': [" and "('20250121', '20250126', 'nearest'," in lines[1]
+    assert "decide: 6 night(s), before 20250120 / after 20250205: b0" in lines[1]
+
+
+def test_stretch_nights_counts_results_between_the_laser_nights():
+    class Src:
+        results_path = "results"
+        calls = 0
+        def list(self, prefix):
+            Src.calls += 1
+            return [f"results/2025/minime05_uao_{d}_xr.npz" for d in ("20250120", "20250122", "20250123", "20250205")]
+    src, cache = Src(), {}
+    br = {"before": "20250120", "after": "20250205", "verdict": "differ"}
+    assert refit.stretch_nights(src, "minime05", br, cache) == 2
+    assert refit.stretch_nights(src, "minime05", br, cache) == 2 and Src.calls == 1
+    assert refit.stretch_nights(src, "minime05", {"before": "20250120", "after": None}) is None

@@ -23,6 +23,13 @@ Examples:
   python scripts/refit_fpi_nights.py -i minime12 --start 20250801 --end 20250831
   python scripts/refit_fpi_nights.py -i minime12 --start 20250801 --end 20250831 --local ~/airglow-test/refit
   python scripts/refit_fpi_nights.py -i minime12 --dates 20250805,20250806 --write
+  python scripts/refit_fpi_nights.py -i minime10 --overrides          # nights given a calibration by hand
+
+Nights whose laser nights before and after the outage disagree
+(calibration_history.bracket_action): 'review' (a short stretch) is written
+with the nearest calibration, T2, and listed by check_calibration_brackets.py
+--review; 'decide' is refused by --write until fpiinfo._calibration_breaks or
+_calibration_overrides settles it.
 """
 import argparse
 import logging
@@ -52,6 +59,8 @@ def _bracket_text(br):
         return "differ: " + ",".join(br["reasons"])
     if br["verdict"] == "new_segment":
         return f"new segment after {br['after']} ({br['center_shift_px']} px)"
+    if br["verdict"] == "override":
+        return "override: " + str(br.get("note") or "")
     return br["verdict"]
 
 
@@ -84,6 +93,8 @@ def main():
     p.add_argument("--start", help="YYYYMMDD")
     p.add_argument("--end", help="YYYYMMDD (inclusive)")
     p.add_argument("--dates", help="Comma-separated YYYYMMDD; skips the night search")
+    p.add_argument("--overrides", action="store_true",
+                   help="The nights in the instrument's fpiinfo._calibration_overrides ranges")
     p.add_argument("--which", default="no-laser,suspect", help="no-laser, suspect or both (default)")
     p.add_argument("--search", default="nearest", choices=["nearest", "backward"],
                    help="Calibration history search (default nearest: the backlog may use later nights)")
@@ -98,8 +109,10 @@ def main():
     logging.getLogger("alembic").setLevel(logging.WARNING)
     if args.local and args.write:
         p.error("use --local or --write, not both")
-    if not args.dates and not (args.start and args.end):
-        p.error("give --start and --end, or --dates")
+    if sum(map(bool, (args.dates, args.start or args.end, args.overrides))) != 1:
+        p.error("give --start and --end, --dates, or --overrides")
+    if (args.start or args.end) and not (args.start and args.end):
+        p.error("give both --start and --end")
 
     source = make_source(args.env, args.workers)                  # read-only: listing and planning
     if args.dates:
@@ -108,7 +121,14 @@ def main():
                    "reason": "given", "detail": ""} for d in dates]
     else:
         which = tuple(w.strip() for w in args.which.split(","))
-        nights = refit.candidate_nights(source, args.instrument, args.start, args.end, which, log=logger.info)
+        ranges = ([(a.strftime("%Y%m%d"), b.strftime("%Y%m%d"))
+                   for a, b, _, _ in refit.fpiinfo.get_calibration_overrides(args.instrument)]
+                  if args.overrides else [(args.start, args.end)])
+        if not ranges:
+            logger.info(f"No calibration overrides for {args.instrument} in fpiinfo._calibration_overrides.")
+            return 0
+        nights = [n for a, b in ranges
+                  for n in refit.candidate_nights(source, args.instrument, a, b, which, log=logger.info)]
     refit.plan(source, args.instrument, nights, search=args.search, cloud_method=args.cloud_baseline)
 
     rows = []
@@ -121,6 +141,7 @@ def main():
                      "t_flag": n["t_flag"],
                      "offset_missing": ",".join(n["offset_missing"]) or None,
                      "bracket": _bracket_text(n.get("bracket")),
+                     "action": n.get("bracket_action"),
                      "cloud_baseline": None if n["cloud"][0] is None else round(n["cloud"][0], 1),
                      "cloud_source": n["cloud"][2]})
     table = pd.DataFrame(rows)
@@ -142,14 +163,18 @@ def main():
                      f"({missing[0]} to {missing[-1]}): their centres would be uncorrected. Measure the offsets "
                      "(scripts/measure_sky_center_offsets.py) before --write. Nothing was fitted or uploaded.")
         return 1
-    differ = [n["date"] for n in nights
-              if (n.get("bracket") or {}).get("verdict") in calibration_history.NEEDS_DECISION]
-    if args.write and differ:
-        logger.error(f"The laser nights before and after the outage disagree for {len(differ)} night(s) "
-                     f"({differ[0]} to {differ[-1]}): the instrument probably changed. Choose the calibration "
-                     "(a manual break in fpiinfo._calibration_breaks, or fpiinfo._calibration_overrides) "
-                     "before --write. Nothing was fitted or uploaded.")
+    decide = [n["date"] for n in nights if n.get("bracket_action") == "decide"]
+    if args.write and decide:
+        logger.error(f"The laser nights before and after the outage disagree for {len(decide)} night(s) "
+                     f"({', '.join(decide)}) in a long stretch or across a centre jump: the instrument "
+                     "probably changed. Choose the calibration (a manual break in fpiinfo._calibration_breaks, "
+                     "or fpiinfo._calibration_overrides) before --write. Nothing was fitted or uploaded.")
         return 1
+    review = [n["date"] for n in nights if n.get("bracket_action") == "review"]
+    if review:
+        logger.info(f"{len(review)} night(s) in short stretches whose laser nights disagree ({', '.join(review)}): "
+                    "fitted with the nearest calibration and flagged T2; inspect them "
+                    "(check_calibration_brackets.py --review) and override if needed.")
 
     outdir = os.path.expanduser(args.local) if args.local else None
     jobs = [(args.env, args.instrument, n["date"], outdir, args.write, args.search, args.cloud_baseline)
