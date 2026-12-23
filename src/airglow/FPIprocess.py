@@ -300,13 +300,28 @@ def _no_laser_calibration(instrument, calibration, sky_fns, logfile, warning_log
     stamp = lambda: datetime.datetime.now().strftime('%m/%d/%Y %H:%M:%S %p: ')
     if calibration is not None:
         instrument = calibration_history.apply_calibration(instrument, calibration)
+        br = calibration.get('bracket')
         info = {'calibration_source': 'history',
                 'calibration_night': calibration['night'],
                 'calibration_age_days': int(calibration['age_days']),
-                'calibration_across_break': bool(calibration.get('across_break', False))}
+                'calibration_across_break': bool(calibration.get('across_break', False)),
+                'calibration_bracket': br}
         logfile.write(stamp() + 'No usable laser. Using the laser calibration of %s (%i days%s).\n'
                       % (calibration['night'], calibration['age_days'],
                          ', across a calibration break' if info['calibration_across_break'] else ''))
+        if br:
+            logfile.write(stamp() + 'Laser nights around the outage: before %s, after %s (%s days apart): %s%s%s.\n'
+                          % (br.get('before'), br.get('after'), br.get('gap_days'), br['verdict'],
+                             '' if not br.get('scores') else ' (scores ' + ', '.join(
+                                 '%s %.1f' % kv for kv in br['scores'].items()) + ')',
+                             '' if not br.get('note') else ': ' + br['note']))
+        if br and br['verdict'] == 'differ':
+            warning_log.add(message='The laser nights before (%s) and after (%s) the outage of %s disagree in %s: '
+                                    'the instrument probably changed. Temperatures flagged 2; choose the '
+                                    'calibration (fpiinfo._calibration_breaks or _calibration_overrides).'
+                                    % (br['before'], br['after'], instr_name, ', '.join(br['reasons'])),
+                            title='Calibration changed during the laser outage',
+                            label='warning:calibration_bracket')
     else:
         info = {'calibration_source': 'default', 'calibration_night': None,
                 'calibration_age_days': None, 'calibration_across_break': False}
@@ -405,11 +420,13 @@ def _calibration_t_flag(FPI_Results, reference):
     across = FPI_Results.get('calibration_across_break', False)
     cbreak = FPI_Results.get('center_break', False)
     sky_ok = FPI_Results.get('sky_center_status') == 'accepted'
-    flag = calibration_history.t_flag(source, age, across, cbreak, sky_ok)
+    differ = (FPI_Results.get('calibration_bracket') or {}).get('verdict') == 'differ'
+    flag = calibration_history.t_flag(source, age, across, cbreak, sky_ok, differ)
     if source == 'history':
         note = 'calib %s, %sd%s%s%s' % (FPI_Results.get('calibration_night'), age,
                                        ', across break' if across else '', ', centre break' if cbreak else '',
-                                       '' if sky_ok else ', no sky centre')
+                                       '' if sky_ok else ', no sky centre') + \
+               (', lasers before/after differ' if differ else '')
     else:
         note = 'calib default_params'
     return flag, note

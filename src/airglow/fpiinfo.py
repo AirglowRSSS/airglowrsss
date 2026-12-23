@@ -1889,6 +1889,26 @@ def get_calibration_breaks(instr_name):
     return sorted(_calibration_breaks.get(instr_name, []))
 
 
+# Calibration chosen by hand for nights without a usable laser, where the
+# laser nights before and after an outage disagree (calibration_history.bracket)
+# and no single break date resolves it. Nights from start to end (inclusive)
+# use the history record of the given night.
+#   {instrument: [(start datetime, end datetime, 'YYYYMMDD', note), ...]}
+_calibration_overrides = {
+}
+
+
+def get_calibration_override(instr_name, date):
+    """('YYYYMMDD', note) of the calibration chosen by hand for a night
+    (YYYYMMDD or datetime), or None."""
+    if not isinstance(date, datetime.datetime):
+        date = datetime.datetime.strptime(str(date), '%Y%m%d')
+    for start, end, night, note in _calibration_overrides.get(instr_name, []):
+        if start <= date <= end:
+            return night, note
+    return None
+
+
 # Offset of the sky-fringe centre from the laser centre, per line, in pixels:
 # (sky - laser) in (x, y), measured on good laser nights by
 # scripts/measure_sky_center_offsets.py (sky_center_offsets.py), per

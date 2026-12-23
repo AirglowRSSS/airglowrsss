@@ -44,6 +44,15 @@ def make_source(env, workers=8, readonly=True):
     return refit.source_from_env(env, readonly=readonly, workers=workers)
 
 
+def _bracket_text(br):
+    """Short text for the night table: the verdict, and the parameters that differ."""
+    if not br:
+        return None
+    if br["verdict"] == "differ":
+        return "differ: " + ",".join(br["reasons"])
+    return br["verdict"]
+
+
 def _job(args):
     """One night, in a worker process: refit, then keep locally or upload."""
     env, instrument, date, outdir, write, search, cloud_method = args
@@ -109,6 +118,7 @@ def main():
                      "across_break": cal["across_break"] if cal else None,
                      "t_flag": n["t_flag"],
                      "offset_missing": ",".join(n["offset_missing"]) or None,
+                     "bracket": _bracket_text(n.get("bracket")),
                      "cloud_baseline": None if n["cloud"][0] is None else round(n["cloud"][0], 1),
                      "cloud_source": n["cloud"][2]})
     table = pd.DataFrame(rows)
@@ -129,6 +139,13 @@ def main():
         logger.error(f"No sky-centre offset measured (fpiinfo._sky_center_offsets) for {len(missing)} night(s) "
                      f"({missing[0]} to {missing[-1]}): their centres would be uncorrected. Measure the offsets "
                      "(scripts/measure_sky_center_offsets.py) before --write. Nothing was fitted or uploaded.")
+        return 1
+    differ = [n["date"] for n in nights if (n.get("bracket") or {}).get("verdict") == "differ"]
+    if args.write and differ:
+        logger.error(f"The laser nights before and after the outage disagree for {len(differ)} night(s) "
+                     f"({differ[0]} to {differ[-1]}): the instrument probably changed. Choose the calibration "
+                     "(a manual break in fpiinfo._calibration_breaks, or fpiinfo._calibration_overrides) "
+                     "before --write. Nothing was fitted or uploaded.")
         return 1
 
     outdir = os.path.expanduser(args.local) if args.local else None

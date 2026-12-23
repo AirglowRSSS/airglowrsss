@@ -56,7 +56,25 @@ JUMP_MAX_MAD = 6.0
 JUMP_FLOOR = {"a1": 0.002, "b0": 0.005, "cx": 0.02, "cy": 0.02}
 BREAK_PX = 3.0
 
-OLD_DAYS = 365               # a history calibration gives T1 up to this age, T2 beyond
+# Bracket check (postprocessing, search 'nearest'): a no-laser night lies
+# between two good laser nights of its segment. If their calibrations differ
+# by more than BRACKET_MAX_MAD times the normal night-to-night scatter (MAD of
+# the BRACKET_WINDOW passed records on each side, floored), the instrument
+# probably changed during the outage: neither side can be trusted without a
+# decision (a manual break in fpiinfo._calibration_breaks, or an override in
+# fpiinfo._calibration_overrides). Until then the night is T2 and
+# refit_fpi_nights.py --write refuses it.
+BRACKET_PARAMS = ("a1", "b0", "t", "cx", "cy")
+BRACKET_MAX_MAD = 6.0
+BRACKET_WINDOW = 15
+BRACKET_MIN_RECORDS = 5
+BRACKET_FLOOR = dict(JUMP_FLOOR, t=5e-9)     # m; t was 12.80608 mm on both minime10 Jan and Nov 2025
+
+# A history calibration gives T1 up to this age, T2 beyond. minime10 nights
+# refitted with a calibration 141-148 days old (across the Nov 2025 - Apr 2026
+# laser gap) were 14-87 K off their own laser fit (1-5 days old: 1-32 K);
+# P10 validation: median |T bias| 16 K at 30 days, 23 K at 90 days.
+OLD_DAYS = 60
 
 
 # ---------------------------------------------------------------------------
@@ -121,7 +139,7 @@ def _basic_reasons(rec, chi_ref):
 
 
 def _values(rec):
-    return {"a1": rec["params"]["a1"], "b0": rec["params"]["b0"],
+    return {"a1": rec["params"]["a1"], "b0": rec["params"]["b0"], "t": rec["params"].get("t"),
             "cx": rec["center"][0], "cy": rec["center"][1]}
 
 
@@ -285,10 +303,75 @@ def select(records, site, date, search="backward", instrument=None):
         candidates.append(fwd)
     if candidates:
         best = min(candidates, key=lambda r: abs(_days(date, r["date"])))
-        return _calibration(best, date, across_break=False)
+        cal = _calibration(best, date, across_break=False)
+        if search == "nearest":
+            cal["bracket"] = bracket(records, site, date, instrument)
+        return cal
     if back is not None:
         return _calibration(back, date, across_break=True)
     return None
+
+
+def _passed(r):
+    return bool((r.get("gate") or {}).get("passed"))
+
+
+def bracket(records, site, date, instrument=None, use_manual_breaks=True):
+    """The nearest passed laser records before and after a night, in its
+    segment, and whether their calibrations agree.
+
+    Returns {'before', 'after': YYYYMMDD or None, 'gap_days', 'scores': {param:
+    |after - before| / scatter}, 'verdict', 'reasons'}. verdict: 'consistent',
+    'differ' (some score > BRACKET_MAX_MAD: reasons lists them), 'one_sided'
+    (no passed record on one side within the segment) or 'unchecked' (too few
+    records to know the normal scatter). use_manual_breaks=False ignores
+    fpiinfo's manual breaks (to see whether the check finds them by itself).
+    """
+    date = _date_str(date)
+    if instrument is None:
+        instrument = next((r.get("instrument") for r in records if r), None)
+    breaks = manual_breaks(instrument) if use_manual_breaks else []
+    recs = sorted((r for r in records if r and r.get("site") == site and r.get("date") != date),
+                  key=lambda r: r["date"])
+    back, fwd = [], []                        # passed records of the segment, nearest first
+    for r in reversed([r for r in recs if r["date"] < date]):
+        if _break_between(breaks, r["date"], date):
+            break
+        if _passed(r):
+            back.append(r)
+        if r.get("break") and (use_manual_breaks or not r.get("manual_break")):
+            break                             # r starts the segment
+    for r in (r for r in recs if r["date"] > date):
+        if ((r.get("break") and (use_manual_breaks or not r.get("manual_break")))
+                or _break_between(breaks, date, r["date"])):
+            break
+        if _passed(r):
+            fwd.append(r)
+    out = {"before": back[0]["date"] if back else None, "after": fwd[0]["date"] if fwd else None,
+           "gap_days": None, "scores": {}, "verdict": "one_sided", "reasons": []}
+    if not (back and fwd):
+        return out
+    b, a = back[0], fwd[0]
+    out["gap_days"] = _days(a["date"], b["date"])
+    vb, va = _values(b), _values(a)
+    for k in BRACKET_PARAMS:
+        devs = []
+        for side in (back[:BRACKET_WINDOW], fwd[:BRACKET_WINDOW]):
+            w = np.array([_values(r)[k] for r in side if _values(r)[k] is not None], float)
+            if len(w) >= 2:
+                devs += list(np.abs(w - np.median(w)))
+        if vb[k] is None or va[k] is None:
+            continue
+        if len(devs) < BRACKET_MIN_RECORDS:
+            out["verdict"] = "unchecked"
+            continue
+        scale = max(float(np.median(devs)), BRACKET_FLOOR[k])
+        out["scores"][k] = round(abs(va[k] - vb[k]) / scale, 2)
+    if out["verdict"] == "unchecked":
+        return out
+    out["reasons"] = [k for k, v in out["scores"].items() if v > BRACKET_MAX_MAD]
+    out["verdict"] = "differ" if out["reasons"] else "consistent"
+    return out
 
 
 def _calibration(rec, date, across_break):
@@ -297,7 +380,8 @@ def _calibration(rec, date, across_break):
             "age_days": abs(_days(date, rec["date"])), "across_break": bool(across_break)}
 
 
-def t_flag(calibration_source, age_days=None, across_break=False, sky_break=False, sky_centre=True):
+def t_flag(calibration_source, age_days=None, across_break=False, sky_break=False, sky_centre=True,
+           bracket_differ=False):
     """Temperature quality flag implied by where the calibration came from.
 
     A night without its own laser is T1 at best, whatever the calibration's
@@ -306,10 +390,12 @@ def t_flag(calibration_source, age_days=None, across_break=False, sky_break=Fals
     the laser fit by up to ~30 K. T2 when the calibration is over OLD_DAYS
     old, lies across a calibration break, or the fringe centre could not be
     found from the night's sky (sky_centre False: the calibration's centre was
-    used, which may be ~0.5 px and tens of K off)."""
+    used, which may be ~0.5 px and tens of K off), or the laser nights before
+    and after the outage disagree (bracket_differ: the instrument probably
+    changed; see bracket())."""
     if calibration_source == "laser":
         return 0
-    if (calibration_source != "history" or across_break or sky_break or not sky_centre
+    if (calibration_source != "history" or across_break or sky_break or not sky_centre or bracket_differ
             or age_days is None or age_days > OLD_DAYS):
         return 2
     return 1
@@ -443,9 +529,22 @@ def record_laser_night(s3_client, bucket, fpi_results, instrument, site, date, s
 def find_calibration(s3_client, bucket, instrument, site, date, search="backward",
                      prefix=PREFIX, years_back=3):
     """The calibration select() picks from the stored records, downloading them
-    in growing batches outward from the night until the choice is settled."""
+    in growing batches outward from the night until the choice is settled.
+    A manual override (fpiinfo.get_calibration_override) takes precedence."""
     date = _date_str(date)
     y = int(date[:4])
+    from airglow import fpiinfo
+    override = fpiinfo.get_calibration_override(instrument, date)
+    if override is not None:
+        night, note = override
+        okeys = list_dates(s3_client, bucket, instrument, [int(night[:4])], prefix)
+        rec = get_record(s3_client, bucket, okeys[night]) if night in okeys else None
+        if rec is None:
+            raise ValueError(f"calibration override for {instrument} {date}: no record for {night}")
+        cal = _calibration(rec, date, across_break=False)
+        cal["bracket"] = {"before": None, "after": None, "gap_days": None, "scores": {},
+                          "verdict": "override", "reasons": [], "note": note}
+        return cal
     keys = list_dates(s3_client, bucket, instrument,
                       range(y - years_back, y + (2 if search == "nearest" else 1)), prefix)
     before = sorted(d for d in keys if d < date)[::-1]          # newest first

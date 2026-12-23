@@ -170,7 +170,9 @@ def test_select_marks_a_calibration_across_a_break():
     ("laser", None, False, False, True, 0),
     ("history", 1, False, False, True, 1),           # no-laser nights are T1 at best, whatever the age
     ("history", 30, False, False, True, 1),
-    ("history", 365, False, False, True, 1),
+    ("history", 60, False, False, True, 1),
+    ("history", 61, False, False, True, 2),
+    ("history", 141, False, False, True, 2),
     ("history", 366, False, False, True, 2),
     ("history", 5, True, False, True, 2),
     ("history", 5, False, True, True, 2),
@@ -510,3 +512,101 @@ def test_fpiinfo_breaks_are_dates():
         for d, note in fpiinfo.get_calibration_breaks(instr):
             assert isinstance(d, datetime.datetime) and note
     assert ch.manual_breaks("minime12") == ["20251120"]
+
+
+# ---------------------------------------------------------------------------
+# bracket check: the laser nights before and after an outage
+# ---------------------------------------------------------------------------
+
+def _outage(shift=None, gap_start="20250121", n_after=10, after_start="20250205"):
+    """20 stable laser nights, an outage, then n_after more; shift: params changed after the outage."""
+    after = stable(n_after, after_start)
+    for r in after:
+        for k, v in (shift or {}).items():
+            if k in ("cx", "cy"):
+                r["center"][0 if k == "cx" else 1] += v
+            else:
+                r["params"][k] += v
+    return list(build(stable(20, "20250101") + after).values())
+
+
+def test_bracket_consistent_when_nothing_changed():
+    br = ch.bracket(_outage(), "uao", "20250128")
+    assert br["before"] == "20250120" and br["after"] == "20250205" and br["gap_days"] == 16
+    assert br["verdict"] == "consistent" and not br["reasons"]
+    assert set(br["scores"]) == set(ch.BRACKET_PARAMS) and max(br["scores"].values()) < ch.BRACKET_MAX_MAD
+
+
+def test_bracket_differs_when_the_instrument_changed():
+    br = ch.bracket(_outage({"b0": 0.05, "cx": 0.5}), "uao", "20250128")
+    assert br["verdict"] == "differ" and set(br["reasons"]) == {"b0", "cx"}
+    assert br["scores"]["b0"] > ch.BRACKET_MAX_MAD and br["scores"]["a1"] < ch.BRACKET_MAX_MAD
+
+
+def test_bracket_one_sided_and_unchecked():
+    recs = _outage()
+    assert ch.bracket(recs, "uao", "20250301")["verdict"] == "one_sided"           # nothing after
+    assert ch.bracket(recs, "uao", "20241215")["verdict"] == "one_sided"           # nothing before
+    few = list(build(stable(2, "20250101") + stable(2, "20250110")).values())
+    assert ch.bracket(few, "uao", "20250105")["verdict"] == "unchecked"
+
+
+def test_bracket_stops_at_a_manual_break(manual_break):
+    recs = _outage({"b0": 0.05}, after_start="20250210")
+    br = ch.bracket(recs, "uao", "20250125")                    # before the 2025-02-01 break
+    assert br["verdict"] == "one_sided" and br["before"] == "20250120" and br["after"] is None
+    raw = ch.bracket(recs, "uao", "20250125", use_manual_breaks=False)
+    assert raw["verdict"] == "differ" and raw["after"] == "20250210"
+
+
+def test_select_nearest_carries_the_bracket():
+    recs = _outage({"b0": 0.05})
+    cal = ch.select(recs, "uao", "20250123", search="nearest")
+    assert cal["night"] == "20250120" and cal["bracket"]["verdict"] == "differ"
+    assert "bracket" not in ch.select(recs, "uao", "20250123", search="backward")
+
+
+def test_t_flag_bracket_differ():
+    assert ch.t_flag("history", 5, False, False, True, bracket_differ=False) == 1
+    assert ch.t_flag("history", 5, False, False, True, bracket_differ=True) == 2
+    from airglow.FPIprocess import _calibration_t_flag
+    res = {"reference": "zenith", "calibration_source": "history", "calibration_age_days": 3,
+           "calibration_night": "20250120", "sky_center_status": "accepted",
+           "calibration_bracket": {"verdict": "differ", "reasons": ["b0"]}}
+    flag, note = _calibration_t_flag(res, "zenith")
+    assert flag == 2 and "lasers before/after differ" in note
+    assert _calibration_t_flag(dict(res, calibration_bracket={"verdict": "consistent"}), "zenith")[0] == 1
+
+
+def test_no_laser_calibration_warns_when_the_bracket_differs():
+    from airglow import FPIprocess
+    inst = {"default_params": dict(PARAMS, center=(255.0, 260.0), I=1, B=1), "nominal_t": 0.5}
+    cal = {"params": dict(PARAMS), "center": [255.0, 260.0], "night": "20250120", "age_days": 3,
+           "across_break": False,
+           "bracket": {"before": "20250120", "after": "20250205", "gap_days": 16, "verdict": "differ",
+                       "reasons": ["b0"], "scores": {"b0": 12.0}}}
+    log = Log()
+    out, info = FPIprocess._no_laser_calibration(inst, cal, [], log, log, "minime05")
+    assert info["calibration_bracket"]["verdict"] == "differ"
+    assert "before 20250120, after 20250205 (16 days apart): differ (scores b0 12.0)" in log.text
+    assert [w["label"] for w in log.warnings] == ["warning:calibration_bracket"]
+
+
+def test_calibration_override(monkeypatch):
+    import datetime
+    from airglow import fpiinfo
+    monkeypatch.setitem(fpiinfo._calibration_overrides, "minime05",
+                        [(datetime.datetime(2025, 1, 21), datetime.datetime(2025, 2, 4), "20250205", "test")])
+    assert fpiinfo.get_calibration_override("minime05", "20250125") == ("20250205", "test")
+    assert fpiinfo.get_calibration_override("minime05", "20250205") is None
+    assert fpiinfo.get_calibration_override("minime99", "20250125") is None
+    s3 = FakeS3()
+    for r in _outage({"b0": 0.05}):
+        ch.put_record(s3, "b", r)
+    cal = ch.find_calibration(s3, "b", "minime05", "uao", "20250123", search="nearest")
+    assert cal["night"] == "20250205" and cal["age_days"] == 13
+    assert cal["bracket"]["verdict"] == "override" and cal["bracket"]["note"] == "test"
+    # without the override, the nearest night, and the bracket says they differ
+    monkeypatch.setitem(fpiinfo._calibration_overrides, "minime05", [])
+    cal = ch.find_calibration(s3, "b", "minime05", "uao", "20250123", search="nearest")
+    assert cal["night"] == "20250120" and cal["bracket"]["verdict"] == "differ"

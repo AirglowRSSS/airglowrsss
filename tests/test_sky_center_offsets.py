@@ -112,3 +112,25 @@ def test_refit_lists_lines_without_offsets(monkeypatch):
     monkeypatch.setitem(fpiinfo._sky_center_offsets, "minime10",
                         [(datetime.datetime(2025, 10, 27), {"red": (-0.1, 0.0), "green": (0.0, 0.1)}, "test")])
     assert refit.sky_offsets_missing("minime10", "20251208") == []
+
+
+def test_bracket_stretches_group_nights(monkeypatch):
+    """check_calibration_brackets.py: consecutive no-laser nights with the same brackets form one stretch."""
+    import sys
+    sys.path.insert(0, "scripts")
+    import check_calibration_brackets as cb
+    from airglow import calibration_history as ch
+    calls = []
+
+    def fake_bracket(recs, site, date, instrument, use_manual_breaks=True):
+        calls.append(date)
+        before, after = ("20250120", "20250205") if date < "20250210" else ("20250209", "20250215")
+        return {"before": before, "after": after, "gap_days": 16, "scores": {"b0": 9.0, "a1": 1.0},
+                "verdict": "differ" if use_manual_breaks else "differ", "reasons": ["b0"]}
+    monkeypatch.setattr(ch, "bracket", fake_bracket)
+    monkeypatch.setattr(fpiinfo, "get_site_of", lambda i, d: "uao")
+    rows = cb.stretches("minime05", [("20250121", "no record"), ("20250122", "no record"),
+                                     ("20250212", "laser unusable")], {})
+    assert [(r["first"], r["last"], r["nights"]) for r in rows] == [("20250121", "20250122", 2),
+                                                                    ("20250212", "20250212", 1)]
+    assert rows[0]["b0"] == 9.0 and rows[0]["reasons"] == "b0" and rows[1]["why"] == "laser unusable"
