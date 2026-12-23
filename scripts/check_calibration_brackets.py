@@ -64,8 +64,9 @@ def stretches(instrument, nights, records):
                   if raw["before"] and raw["after"] and raw["before"] < d <= raw["after"]]
         row = {"_key": key, "instrument": instrument, "site": site, "first": date, "last": date, "nights": 1,
                "why": why, "before": br["before"], "after": br["after"], "gap_days": br["gap_days"],
-               "verdict": br["verdict"], "reasons": ",".join(br["reasons"]),
+               "verdict": br["verdict"], "reasons": ",".join(br["reasons"]), "shift px": br["center_shift_px"],
                "raw verdict": raw["verdict"], "raw reasons": ",".join(raw["reasons"]),
+               "raw shift px": raw["center_shift_px"],
                "manual break": ",".join(manual)}
         scores = raw["scores"] if br["verdict"] == "one_sided" else br["scores"]
         for k in ch.BRACKET_PARAMS:
@@ -120,7 +121,7 @@ def main():
         known = df[df["manual break"] != ""]
         if len(known):
             print("\n=== Stretches across a manual break: would the test have found the change by itself? ===")
-            print(known[["instrument", "first", "last", "manual break", "raw verdict", "raw reasons"]
+            print(known[["instrument", "first", "last", "manual break", "raw verdict", "raw reasons", "raw shift px"]
                         + list(ch.BRACKET_PARAMS)].to_string(index=False))
         short = df[(df.gap_days.notna()) & (df.gap_days <= SHORT_GAP_DAYS)]
         if len(short):
@@ -131,6 +132,14 @@ def main():
                 if len(v):
                     print(f"  {k:3s} {np.median(v):6.2f} {np.percentile(v, 95):6.2f} {v.max():6.2f}"
                           f"   ({(v > ch.BRACKET_MAX_MAD).sum()} of {len(v)} above {ch.BRACKET_MAX_MAD:g})")
+            v = short["shift px"].dropna().astype(float)
+            if len(v):
+                print(f"  centre shift [px] {np.median(v):.2f} {np.percentile(v, 95):.2f} {v.max():.2f}"
+                      f"   ({(v > ch.BRACKET_CENTER_MIN_PX).sum()} of {len(v)} above {ch.BRACKET_CENTER_MIN_PX:g} px)")
+            flagged = short[short.verdict.isin(ch.NEEDS_DECISION)]
+            print(f"  short gaps needing a decision: {len(flagged)} of {len(short)}"
+                  + ("" if flagged.empty else ": " + ", ".join(f"{r.instrument} {r.first} ({r.reasons or r.verdict})"
+                                                            for r in flagged.itertuples())))
     return 0
 
 

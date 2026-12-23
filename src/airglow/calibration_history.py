@@ -69,6 +69,15 @@ BRACKET_MAX_MAD = 6.0
 BRACKET_WINDOW = 15
 BRACKET_MIN_RECORDS = 5
 BRACKET_FLOOR = dict(JUMP_FLOOR, t=5e-9)     # m; t was 12.80608 mm on both minime10 Jan and Nov 2025
+# The centre counts only if it also moved by more than this: no-laser nights take
+# their centre from their own sky, and the laser centre drifts by up to ~0.5 px
+# within a night; on 70 short gaps (<= 7 days, 2021-26) a centre score alone
+# flagged 8, a1/b0/t 4.
+BRACKET_CENTER_MIN_PX = 0.5
+# Verdicts that need a decision (a manual break or an override) before --write:
+# 'differ', and 'new_segment' (the next laser night is past an automatic break,
+# a centre jump > BREAK_PX: the instrument changed during the outage).
+NEEDS_DECISION = ("differ", "new_segment")
 
 # A history calibration gives T1 up to this age, T2 beyond. minime10 nights
 # refitted with a calibration 141-148 days old (across the Nov 2025 - Apr 2026
@@ -321,11 +330,14 @@ def bracket(records, site, date, instrument=None, use_manual_breaks=True):
     segment, and whether their calibrations agree.
 
     Returns {'before', 'after': YYYYMMDD or None, 'gap_days', 'scores': {param:
-    |after - before| / scatter}, 'verdict', 'reasons'}. verdict: 'consistent',
-    'differ' (some score > BRACKET_MAX_MAD: reasons lists them), 'one_sided'
-    (no passed record on one side within the segment) or 'unchecked' (too few
-    records to know the normal scatter). use_manual_breaks=False ignores
-    fpiinfo's manual breaks (to see whether the check finds them by itself).
+    |after - before| / scatter}, 'center_shift_px', 'verdict', 'reasons'}.
+    verdict: 'consistent'; 'differ' (a1, b0 or t scores > BRACKET_MAX_MAD, or
+    the centre scores > BRACKET_MAX_MAD and moved > BRACKET_CENTER_MIN_PX:
+    reasons lists them); 'new_segment' (the next passed laser night lies past
+    an automatic break, a centre jump: 'after' is that night); 'one_sided' (no
+    passed record on one side, or a manual break, i.e. decided); or 'unchecked'
+    (too few records to know the normal scatter). use_manual_breaks=False
+    ignores fpiinfo's manual breaks (to see whether the check finds them by itself).
     """
     date = _date_str(date)
     if instrument is None:
@@ -341,18 +353,27 @@ def bracket(records, site, date, instrument=None, use_manual_breaks=True):
             back.append(r)
         if r.get("break") and (use_manual_breaks or not r.get("manual_break")):
             break                             # r starts the segment
-    for r in (r for r in recs if r["date"] > date):
-        if ((r.get("break") and (use_manual_breaks or not r.get("manual_break")))
-                or _break_between(breaks, date, r["date"])):
-            break
+    later = [r for r in recs if r["date"] > date]
+    new_segment = None
+    for i, r in enumerate(later):
+        if _break_between(breaks, date, r["date"]) or (r.get("break") and r.get("manual_break") and use_manual_breaks):
+            break                             # a manual break: decided by hand
+        if r.get("break") and not (r.get("manual_break") and not use_manual_breaks):
+            new_segment = next((x for x in later[i:] if _passed(x)), None)
+            break                             # an automatic break (centre jump)
         if _passed(r):
             fwd.append(r)
     out = {"before": back[0]["date"] if back else None, "after": fwd[0]["date"] if fwd else None,
-           "gap_days": None, "scores": {}, "verdict": "one_sided", "reasons": []}
+           "gap_days": None, "scores": {}, "center_shift_px": None, "verdict": "one_sided", "reasons": []}
+    if back and not fwd and new_segment is not None:
+        out.update(after=new_segment["date"], gap_days=_days(new_segment["date"], back[0]["date"]),
+                   center_shift_px=round(_center_dist(new_segment, back[0]), 2), verdict="new_segment")
+        return out
     if not (back and fwd):
         return out
     b, a = back[0], fwd[0]
     out["gap_days"] = _days(a["date"], b["date"])
+    out["center_shift_px"] = round(_center_dist(a, b), 2)
     vb, va = _values(b), _values(a)
     for k in BRACKET_PARAMS:
         devs = []
@@ -369,7 +390,8 @@ def bracket(records, site, date, instrument=None, use_manual_breaks=True):
         out["scores"][k] = round(abs(va[k] - vb[k]) / scale, 2)
     if out["verdict"] == "unchecked":
         return out
-    out["reasons"] = [k for k, v in out["scores"].items() if v > BRACKET_MAX_MAD]
+    out["reasons"] = [k for k, v in out["scores"].items() if v > BRACKET_MAX_MAD
+                      and (k not in ("cx", "cy") or out["center_shift_px"] > BRACKET_CENTER_MIN_PX)]
     out["verdict"] = "differ" if out["reasons"] else "consistent"
     return out
 

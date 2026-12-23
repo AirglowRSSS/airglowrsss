@@ -126,6 +126,7 @@ def test_bracket_stretches_group_nights(monkeypatch):
         calls.append(date)
         before, after = ("20250120", "20250205") if date < "20250210" else ("20250209", "20250215")
         return {"before": before, "after": after, "gap_days": 16, "scores": {"b0": 9.0, "a1": 1.0},
+                "center_shift_px": 0.1,
                 "verdict": "differ" if use_manual_breaks else "differ", "reasons": ["b0"]}
     monkeypatch.setattr(ch, "bracket", fake_bracket)
     monkeypatch.setattr(fpiinfo, "get_site_of", lambda i, d: "uao")

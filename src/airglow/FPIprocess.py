@@ -315,11 +315,13 @@ def _no_laser_calibration(instrument, calibration, sky_fns, logfile, warning_log
                              '' if not br.get('scores') else ' (scores ' + ', '.join(
                                  '%s %.1f' % kv for kv in br['scores'].items()) + ')',
                              '' if not br.get('note') else ': ' + br['note']))
-        if br and br['verdict'] == 'differ':
-            warning_log.add(message='The laser nights before (%s) and after (%s) the outage of %s disagree in %s: '
+        if br and br['verdict'] in calibration_history.NEEDS_DECISION:
+            warning_log.add(message='The laser nights before (%s) and after (%s) the outage of %s %s: '
                                     'the instrument probably changed. Temperatures flagged 2; choose the '
                                     'calibration (fpiinfo._calibration_breaks or _calibration_overrides).'
-                                    % (br['before'], br['after'], instr_name, ', '.join(br['reasons'])),
+                                    % (br['before'], br['after'], instr_name,
+                                       'disagree in ' + ', '.join(br['reasons']) if br['verdict'] == 'differ'
+                                       else 'lie on either side of a centre jump (%s px)' % br.get('center_shift_px')),
                             title='Calibration changed during the laser outage',
                             label='warning:calibration_bracket')
     else:
@@ -420,7 +422,7 @@ def _calibration_t_flag(FPI_Results, reference):
     across = FPI_Results.get('calibration_across_break', False)
     cbreak = FPI_Results.get('center_break', False)
     sky_ok = FPI_Results.get('sky_center_status') == 'accepted'
-    differ = (FPI_Results.get('calibration_bracket') or {}).get('verdict') == 'differ'
+    differ = (FPI_Results.get('calibration_bracket') or {}).get('verdict') in calibration_history.NEEDS_DECISION
     flag = calibration_history.t_flag(source, age, across, cbreak, sky_ok, differ)
     if source == 'history':
         note = 'calib %s, %sd%s%s%s' % (FPI_Results.get('calibration_night'), age,

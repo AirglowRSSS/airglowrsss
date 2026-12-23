@@ -149,7 +149,8 @@ def plan(source, instrument, nights, search="nearest", cloud_method="seasonal"):
         n["bracket"] = (cal or {}).get("bracket")
         # assumes the night's sky fringes give a centre; T2 otherwise
         n["t_flag"] = (calibration_history.t_flag("history", cal["age_days"], cal["across_break"],
-                                                  bracket_differ=(n["bracket"] or {}).get("verdict") == "differ")
+                                                  bracket_differ=(n["bracket"] or {}).get("verdict")
+                                                  in calibration_history.NEEDS_DECISION)
                        if cal else 2)
     return nights
 

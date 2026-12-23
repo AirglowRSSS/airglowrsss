@@ -538,9 +538,28 @@ def test_bracket_consistent_when_nothing_changed():
 
 
 def test_bracket_differs_when_the_instrument_changed():
-    br = ch.bracket(_outage({"b0": 0.05, "cx": 0.5}), "uao", "20250128")
+    br = ch.bracket(_outage({"b0": 0.05, "cx": 0.8}), "uao", "20250128")
     assert br["verdict"] == "differ" and set(br["reasons"]) == {"b0", "cx"}
     assert br["scores"]["b0"] > ch.BRACKET_MAX_MAD and br["scores"]["a1"] < ch.BRACKET_MAX_MAD
+    assert br["center_shift_px"] == pytest.approx(0.8, abs=0.1)
+
+
+def test_bracket_small_centre_move_does_not_count():
+    """A centre move of a few tenths of a px scores high (small scatter) but is not a change."""
+    br = ch.bracket(_outage({"cy": 0.3}), "uao", "20250128")
+    assert br["scores"]["cy"] > ch.BRACKET_MAX_MAD and br["center_shift_px"] < ch.BRACKET_CENTER_MIN_PX
+    assert br["verdict"] == "consistent" and not br["reasons"]
+
+
+def test_bracket_new_segment_after_an_automatic_break():
+    """The next laser night lies past a centre jump (> BREAK_PX): needs a decision."""
+    recs = _outage({"cx": 5.0})
+    assert recs[20]["break"] and not recs[20]["manual_break"]       # 20250205 starts a new segment
+    br = ch.bracket(recs, "uao", "20250128")
+    assert br["verdict"] == "new_segment" and br["before"] == "20250120" and br["after"] == "20250205"
+    assert br["center_shift_px"] == pytest.approx(5.0, abs=0.1) and "new_segment" in ch.NEEDS_DECISION
+    cal = ch.select(recs, "uao", "20250128", search="nearest")      # still the night's own segment
+    assert cal["night"] == "20250120" and cal["bracket"]["verdict"] == "new_segment"
 
 
 def test_bracket_one_sided_and_unchecked():
@@ -553,7 +572,7 @@ def test_bracket_one_sided_and_unchecked():
 
 def test_bracket_stops_at_a_manual_break(manual_break):
     recs = _outage({"b0": 0.05}, after_start="20250210")
-    br = ch.bracket(recs, "uao", "20250125")                    # before the 2025-02-01 break
+    br = ch.bracket(recs, "uao", "20250125")                    # before the 2025-02-01 break: decided by hand
     assert br["verdict"] == "one_sided" and br["before"] == "20250120" and br["after"] is None
     raw = ch.bracket(recs, "uao", "20250125", use_manual_breaks=False)
     assert raw["verdict"] == "differ" and raw["after"] == "20250210"
@@ -576,6 +595,8 @@ def test_t_flag_bracket_differ():
     flag, note = _calibration_t_flag(res, "zenith")
     assert flag == 2 and "lasers before/after differ" in note
     assert _calibration_t_flag(dict(res, calibration_bracket={"verdict": "consistent"}), "zenith")[0] == 1
+    assert _calibration_t_flag(dict(res, calibration_bracket={"verdict": "new_segment"}), "zenith")[0] == 2
+    assert _calibration_t_flag(dict(res, calibration_bracket={"verdict": "one_sided"}), "zenith")[0] == 1
 
 
 def test_no_laser_calibration_warns_when_the_bracket_differs():

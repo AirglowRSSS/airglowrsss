@@ -34,7 +34,7 @@ from concurrent.futures import ProcessPoolExecutor, as_completed
 
 import pandas as pd
 
-from airglow import refit
+from airglow import calibration_history, refit
 
 logger = logging.getLogger("refit_fpi_nights")
 
@@ -50,6 +50,8 @@ def _bracket_text(br):
         return None
     if br["verdict"] == "differ":
         return "differ: " + ",".join(br["reasons"])
+    if br["verdict"] == "new_segment":
+        return f"new segment after {br['after']} ({br['center_shift_px']} px)"
     return br["verdict"]
 
 
@@ -140,7 +142,8 @@ def main():
                      f"({missing[0]} to {missing[-1]}): their centres would be uncorrected. Measure the offsets "
                      "(scripts/measure_sky_center_offsets.py) before --write. Nothing was fitted or uploaded.")
         return 1
-    differ = [n["date"] for n in nights if (n.get("bracket") or {}).get("verdict") == "differ"]
+    differ = [n["date"] for n in nights
+              if (n.get("bracket") or {}).get("verdict") in calibration_history.NEEDS_DECISION]
     if args.write and differ:
         logger.error(f"The laser nights before and after the outage disagree for {len(differ)} night(s) "
                      f"({differ[0]} to {differ[-1]}): the instrument probably changed. Choose the calibration "
