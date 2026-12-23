@@ -32,27 +32,16 @@ import sys
 import tempfile
 from concurrent.futures import ProcessPoolExecutor, as_completed
 
-import boto3
 import pandas as pd
-from botocore.config import Config
-from dotenv import load_dotenv
 
 from airglow import refit
 
 logger = logging.getLogger("refit_fpi_nights")
 
 
-def make_source(env, workers=8):
-    load_dotenv(env)
-    client = boto3.client(
-        "s3", endpoint_url=os.environ["AWS_S3_ENDPOINT_URL"],
-        aws_access_key_id=os.environ["AWS_ACCESS_KEY_ID"],
-        aws_secret_access_key=os.environ["AWS_SECRET_ACCESS_KEY"],
-        config=Config(max_pool_connections=workers + 4),
-    )
-    return refit.S3Source(client, os.environ["DEST_BUCKET"],
-                          os.environ.get("RESULTS_PATH", "results"),
-                          os.environ.get("SUMMARY_IMAGES_PATH", "SummaryImages"))
+def make_source(env, workers=8, readonly=True):
+    """S3 source from the .env file; read-only (s3_readonly.ReadOnlyS3) unless uploading."""
+    return refit.source_from_env(env, readonly=readonly, workers=workers)
 
 
 def _job(args):
@@ -61,7 +50,7 @@ def _job(args):
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     logging.getLogger("alembic").setLevel(logging.WARNING)      # noise from importing the Dagster code
     log = logging.getLogger("refit_fpi_nights").info
-    source = make_source(env)
+    source = make_source(env, readonly=not write)
     workdir = os.path.join(outdir, instrument, date) if outdir else tempfile.mkdtemp(prefix=f"refit_{date}_")
     if outdir and os.path.exists(workdir):
         shutil.rmtree(workdir)
@@ -101,7 +90,7 @@ def main():
     if not args.dates and not (args.start and args.end):
         p.error("give --start and --end, or --dates")
 
-    source = make_source(args.env, args.workers)
+    source = make_source(args.env, args.workers)                  # read-only: listing and planning
     if args.dates:
         dates = sorted(d.strip() for d in args.dates.split(",") if d.strip())
         nights = [{"date": d, "site": refit.fpiinfo.get_site_of(args.instrument, refit._d(d)),
