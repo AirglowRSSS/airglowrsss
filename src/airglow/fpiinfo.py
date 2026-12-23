@@ -1890,27 +1890,86 @@ def get_calibration_breaks(instr_name):
 
 
 # Offset of the sky-fringe centre from the laser centre, per line, in pixels:
-# (sky - laser) in (x, y), measured with the same method (FPI.FindCenter) on
-# good laser nights by scripts/measure_sky_center_offsets.py. A night without
-# a laser uses its own sky centre less this offset (sky_center.py,
-# calibration_history.choose_center), so it is centred like the laser nights.
-# '<line>_contrast' is the same for the contrast estimate that checks it
-# (sky_center.find_center, which has a bias of its own); without it the check
-# uses the wider sky_center.AGREE_PX_UNCORRECTED.
-# The offset may change at a calibration break (realignment), so each entry
-# holds from its start date to the next entry's.
-#   {instrument: [(start datetime, {'red': (dx, dy), 'red_contrast': (dx, dy),
-#                                    'green': (dx, dy), 'green_contrast': (dx, dy)}, note), ...]}
-# An instrument or line without an entry is unmeasured: the offset is taken as
-# zero, with a warning, and refit_fpi_nights.py --write refuses the night.
+# (sky - laser) in (x, y), measured on good laser nights by
+# scripts/measure_sky_center_offsets.py (sky_center_offsets.py), per
+# calibration segment. A night without a laser uses its own sky centre
+# (sky_center.find_center, the ring-contrast estimate) less '<line>', so it is
+# centred like the laser nights (sky_center.py, calibration_history.choose_center).
+# '<line>_circle' is the same for FPI.FindCenter on the sky stack, which is
+# only logged for comparison.
+#   {instrument: [(start datetime, {'red': (dx, dy), 'red_circle': (dx, dy),
+#                                    'green': (dx, dy), 'green_circle': (dx, dy)}, note), ...]}
+# Each entry holds from its start date to the next entry's; a segment that could
+# not be measured has an entry with no lines, so its nights do not take the
+# previous segment's offsets across a break. A line without an entry in force is
+# unmeasured: its offset is taken as zero, with a warning, and
+# refit_fpi_nights.py --write refuses the night.
+# Measured 2026-12 on 12 laser nights per segment, 2021-01-01 to 2026-12-15
+# (scripts/measure_sky_center_offsets.py --per-segment 12).
 _sky_center_offsets = {
+    'minime05': [
+        (datetime.datetime(2021, 1, 1), {'red': (+0.20, +0.17)},
+         'measured on good laser nights: red 11'),
+        (datetime.datetime(2022, 11, 23), {'red': (+0.18, -0.09)},
+         'measured on good laser nights: red 12'),
+    ],
+    'minime10': [
+        (datetime.datetime(2021, 4, 7), {},
+         'not measured; no red (0 nights, laser control 16.47 px)'),
+        (datetime.datetime(2021, 11, 28), {'red': (+0.05, +0.01), 'red_circle': (-0.00, +0.01), 'green': (-0.08, -0.09), 'green_circle': (+0.00, -0.20)},
+         'measured on good laser nights: red 12, green 12'),
+        (datetime.datetime(2023, 8, 30), {'red': (+0.04, -0.03), 'red_circle': (+0.01, -0.01), 'green': (-0.08, +0.06), 'green_circle': (+0.01, +0.15)},
+         'measured on good laser nights: red 12, green 12'),
+        (datetime.datetime(2024, 9, 5), {'red': (-0.18, +0.02), 'red_circle': (-0.15, +0.02), 'green': (-0.37, +0.02), 'green_circle': (-0.05, +0.17)},
+         'measured on good laser nights: red 12, green 12'),
+        (datetime.datetime(2025, 6, 13), {},
+         'not measured; no red (6 nights); no green (6 nights)'),
+        (datetime.datetime(2025, 6, 19), {},
+         'not measured; no red (1 night); no green (1 night)'),
+        (datetime.datetime(2025, 6, 21), {},
+         'not measured; no red (4 nights); no green (4 nights)'),
+        (datetime.datetime(2025, 6, 26), {'red': (-0.12, +0.02), 'red_circle': (-0.13, -0.03), 'green': (-0.36, +0.09), 'green_circle': (-0.01, +0.08)},
+         'measured on good laser nights: red 12, green 12'),
+        (datetime.datetime(2025, 8, 4), {'red': (-0.09, +0.07), 'red_circle': (-0.12, -0.02), 'green': (-0.40, +0.03)},
+         'measured on good laser nights: red 12, green 12'),
+        (datetime.datetime(2025, 10, 27), {},
+         'not measured; no red (5 nights); no green (4 nights, spread 0.31 px)'),
+        (datetime.datetime(2025, 11, 6), {'red': (-0.20, +0.08), 'red_circle': (-0.11, +0.01), 'green': (-0.47, +0.01), 'green_circle': (+0.01, +0.14)},
+         'measured on good laser nights: red 12, green 12'),
+    ],
+    'minime11': [
+        (datetime.datetime(2021, 1, 13), {'red': (+0.03, +0.02)},
+         'measured on good laser nights: red 12'),
+        (datetime.datetime(2021, 3, 2), {'red': (+0.00, -0.01), 'red_circle': (+0.03, -0.02)},
+         'measured on good laser nights: red 9'),
+        (datetime.datetime(2021, 3, 24), {'red': (-0.13, +0.04)},
+         'measured on good laser nights: red 8'),
+        (datetime.datetime(2021, 5, 12), {'red': (-0.08, -0.12)},
+         'measured on good laser nights: red 10; no green (4 nights)'),
+        (datetime.datetime(2021, 6, 29), {},
+         'not measured; no red (3 nights); no green (3 nights)'),
+        (datetime.datetime(2021, 8, 13), {'red': (-0.02, -0.02), 'red_circle': (-0.02, -0.01), 'green': (-0.06, -0.13), 'green_circle': (-0.06, -0.08)},
+         'measured on good laser nights: red 12, green 11'),
+        (datetime.datetime(2023, 6, 13), {'red': (-0.03, -0.04), 'red_circle': (-0.02, -0.03), 'green': (-0.06, +0.01), 'green_circle': (-0.05, +0.06)},
+         'measured on good laser nights: red 11, green 12'),
+    ],
+    'minime12': [
+        (datetime.datetime(2021, 4, 29), {},
+         'not measured; no red (0 nights, laser control 17.03 px)'),
+        (datetime.datetime(2021, 8, 16), {'red': (-0.00, +0.10), 'green': (-0.14, +0.08), 'green_circle': (-0.07, +0.08)},
+         'measured on good laser nights: red 10, green 10'),
+        (datetime.datetime(2023, 6, 15), {'red': (+0.03, -0.17), 'red_circle': (+0.06, -0.12), 'green': (-0.06, -0.14), 'green_circle': (-0.07, -0.09)},
+         'measured on good laser nights: red 12, green 12'),
+        (datetime.datetime(2025, 11, 20), {'red': (-0.01, -0.13), 'red_circle': (+0.02, -0.09), 'green': (-0.14, -0.12), 'green_circle': (-0.08, -0.10)},
+         'measured on good laser nights: red 12, green 12'),
+    ],
 }
 
 
 def get_sky_center_offset(instr_name, line, dn):
     """((dx, dy), measured) for one line ('red' or 'green') on datetime dn:
     the sky-minus-laser centre offset in force then, or ((0, 0), False).
-    line 'red_contrast' / 'green_contrast': the contrast estimate's offset."""
+    line 'red_circle' / 'green_circle': the FindCenter estimate's offset (logged only)."""
     entries = sorted((e for e in _sky_center_offsets.get(instr_name, []) if e[0] <= dn), key=lambda e: e[0])
     if entries and line in entries[-1][1]:
         dx, dy = entries[-1][1][line]

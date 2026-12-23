@@ -5,12 +5,11 @@ calibration segment, on good laser nights (see airglow/sky_center_offsets.py).
 Reads the bucket only (read-only client); raw images go to a temporary folder,
 one night at a time per worker, and are deleted after use.
 
-Prints a table, and the entries to paste into fpiinfo._sky_center_offsets for
-the segments that pass (enough nights, stacked-laser control within 0.1 px,
-night-to-night spread within 0.15 px), with the contrast estimate's offset
-('<line>_contrast') where it too is consistent (spread within 0.3 px).
-'agreement max' is how far apart the two corrected estimates came on the
-segment's nights: it should stay below sky_center.AGREE_PX (0.5 px).
+Prints a table, and the entries to paste into fpiinfo._sky_center_offsets: per
+segment, the lines whose contrast offset passes (enough nights, stacked-laser
+control within 0.1 px, night-to-night spread within 0.25 px), with the
+FindCenter offset ('<line>_circle') where that too is consistent. A segment
+with no line passing gets an empty entry, so its nights read as unmeasured.
 Writes every night's numbers with --csv.
 
 Example:
@@ -71,16 +70,23 @@ def _night_job(args):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("-i", "--instruments", required=True, help="Comma-separated, e.g. minime10,minime12")
-    p.add_argument("--start", required=True, help="YYYYMMDD")
-    p.add_argument("--end", required=True, help="YYYYMMDD (inclusive)")
+    p.add_argument("-i", "--instruments", help="Comma-separated, e.g. minime10,minime12")
+    p.add_argument("--start", help="YYYYMMDD")
+    p.add_argument("--end", help="YYYYMMDD (inclusive)")
     p.add_argument("--per-segment", type=int, default=20, help="Laser nights per calibration segment (default 20)")
     p.add_argument("--workers", type=int, default=4, help="Nights measured in parallel (default 4)")
     p.add_argument("--csv", help="Write every night's offsets to this CSV")
+    p.add_argument("--from-csv", help="Summarize an earlier run's CSV instead of measuring (no bucket access)")
     p.add_argument("-e", "--env", default=".env")
     args = p.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     logging.getLogger("alembic").setLevel(logging.WARNING)
+    if args.from_csv:
+        df = pd.read_csv(os.path.expanduser(args.from_csv), dtype={"segment": str, "night": str})
+        report(df)
+        return 0
+    if not (args.instruments and args.start and args.end):
+        p.error("-i/--instruments, --start and --end are required unless --from-csv is given")
 
     source = refit.source_from_env(args.env)                     # read-only
     years = range(int(args.start[:4]), int(args.end[:4]) + 1)
@@ -109,19 +115,24 @@ def main():
     if args.csv:
         df.to_csv(os.path.expanduser(args.csv), index=False)
         logger.info(f"Per-night offsets written to {args.csv}")
+    report(df)
+    return 0
+
+
+def report(df):
+    """Print the per-segment table and the fpiinfo entries for a run's rows."""
     errors = df[df.kind == "error"]
     if len(errors):
         logger.warning(f"{len(errors)} night(s) failed:\n{errors[['instrument', 'night', 'reason']].to_string(index=False)}")
 
     summary = sco.summarize(df[df.kind != "error"].to_dict("records"))
     with pd.option_context("display.width", 200, "display.max_rows", None):
-        print("\nSky centre minus laser centre [px], per calibration segment and line "
-              "(median of accepted nights; spread = night-to-night scatter)")
+        print("\nSky centre minus laser centre [px], per calibration segment and line: contrast estimate "
+              "(dx, dy; applied) and FindCenter (circle; logged). Median of the nights that count; "
+              "spread = night-to-night scatter")
         print(summary.round(3).to_string(index=False))
-    entries = sco.fpiinfo_entries(summary)
-    print("\nEntries for fpiinfo._sky_center_offsets (segments with use=True):")
-    print(entries or "(none: no segment has enough consistent nights)")
-    return 0
+    print("\nEntries for fpiinfo._sky_center_offsets:")
+    print(sco.fpiinfo_entries(summary) or "(none)")
 
 
 if __name__ == "__main__":

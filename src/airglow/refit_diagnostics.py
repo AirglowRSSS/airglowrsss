@@ -103,9 +103,13 @@ def fit_health(res, max_sigma=50.0):
     }
     for k in ("reference", "doppler_zero_status", "doppler_zero_reason", "calibration_source", "calibration_night",
               "calibration_age_days", "calibration_across_break", "center_source", "center_disagreement_px",
-              "center_break", "sky_center_status", "sky_center_ratio", "cloud_baseline", "cloud_thresh",
+              "center_break", "sky_center_status", "sky_center_ratio", "center_used", "sky_center_offset",
+              "sky_center_offset_measured", "sky_center_circle_agreement_px", "cloud_baseline", "cloud_thresh",
               "processing_version"):
         out[k] = (res or {}).get(k)
+    trend = (res or {}).get("center_trend")
+    out["center_trend_range_px"] = (None if not trend else
+                                    [round(max(trend["x"]) - min(trend["x"]), 3), round(max(trend["y"]) - min(trend["y"]), 3)])
     return out
 
 

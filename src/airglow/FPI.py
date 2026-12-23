@@ -664,6 +664,23 @@ def get_conv_matrix_1D(instr_params, r, L, lam0, nFSRs = 4.):
     return A, lamvec
 
 
+ZENITH_TREND_LEAD_S = 6 * 3600.   # lt0 this long before the trend's start (see zenith_center_functions)
+
+
+def zenith_center_functions(trend, local):
+    """(lt0, cx, cy) for ParameterFit without a laser, from a centre trend
+    {'t0': naive LocalTime 'YYYY-mm-dd HH:MM:SS', 't': seconds after t0, 'x', 'y'}
+    (sky_center.center_trend, corrected by FPIprocess). ParameterFit evaluates
+    cx((LocalTime - lt0).seconds); .seconds wraps at a day, so lt0 is put
+    ZENITH_TREND_LEAD_S before t0: images from 6 h before to 18 h after t0 map
+    correctly. Outside the trend's times the centre is held at its end values."""
+    t0 = local.localize(datetime.datetime.strptime(trend['t0'], '%Y-%m-%d %H:%M:%S'))
+    lt0 = t0 - datetime.timedelta(seconds=ZENITH_TREND_LEAD_S)
+    tt = np.asarray(trend['t'], float) + ZENITH_TREND_LEAD_S
+    xs, ys = np.asarray(trend['x'], float), np.asarray(trend['y'], float)
+    return lt0, (lambda t: float(np.interp(t, tt, xs))), (lambda t: float(np.interp(t, tt, ys)))
+
+
 def ParameterFit(instrument, site, laser_fns, sky_fns, sky_line_tag='X',direc_tol = 10.0, N=500, N0=0, N1=500, 
                  logfile=None, diagnostic_fig=None, horizon_cutoff = -6, reference='laser',
                  warning_log=None):
@@ -974,6 +991,12 @@ def ParameterFit(instrument, site, laser_fns, sky_fns, sky_line_tag='X',direc_to
                                 title='Not enough laser centers to fit',
                                 label='warning:laser_center')
 
+    elif instrument.get('center_trend'): # uselaser is False, with a centre that follows the night (P10)
+        lt0, cx, cy = zenith_center_functions(instrument['center_trend'], local)
+        trend = instrument['center_trend']
+        logfile.write(datetime.datetime.now().strftime('%m/%d/%Y %H:%M:%S %p: ') + \
+                                'Using zenith reference. Centre pixel follows the sky-fringe trend: (%.2f, %.2f) to (%.2f, %.2f). \n'
+                                % (trend['x'][0], trend['y'][0], trend['x'][-1], trend['y'][-1]))
     else: # uselaser is False. Use the center locations from the instrument dictionary
         # Create a dummy function of time that always returns the same value.
         cx = lambda t: instrument['default_params']['center'][0]

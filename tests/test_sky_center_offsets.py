@@ -27,13 +27,16 @@ def test_pick_spreads_over_the_list():
     assert sco.pick(list(range(100)), 3) == [0, 50, 99]
 
 
-def _rows(seg, kind, dxs, dys, instr="minime10", accepted=True, cdxs=None, cdys=None):
+def _rows(seg, kind, cdxs, cdys, instr="minime10", accepted=True, dxs=None, dys=None):
+    """Per-night rows: cdx, cdy the contrast offsets; dx, dy (FindCenter) default to them."""
     rows = []
-    for k, (dx, dy) in enumerate(zip(dxs, dys)):
+    for k, (cdx, cdy) in enumerate(zip(cdxs, cdys)):
+        dx = cdx if dxs is None else dxs[k]
+        dy = cdy if dys is None else dys[k]
         r = {"instrument": instr, "segment": seg, "night": f"n{k}", "kind": kind, "n": 50,
              "dx": dx, "dy": dy, "accepted": accepted}
-        if cdxs is not None:
-            r.update(cdx=cdxs[k], cdy=cdys[k], c_accepted=accepted)
+        if kind != "laser":
+            r.update(cdx=cdx, cdy=cdy, c_accepted=accepted)
         rows.append(r)
     return rows
 
@@ -41,48 +44,64 @@ def _rows(seg, kind, dxs, dys, instr="minime10", accepted=True, cdxs=None, cdys=
 def test_summarize_and_entries():
     rng = np.random.default_rng(0)
     rows = (_rows("20240905", "laser", rng.normal(0, 0.02, 10), rng.normal(0, 0.02, 10))
-            + _rows("20240905", "red", rng.normal(-0.15, 0.04, 10), rng.normal(0.0, 0.04, 10),
-                    cdxs=rng.normal(-0.4, 0.06, 10), cdys=rng.normal(0.05, 0.06, 10))
-            + _rows("20240905", "green", rng.normal(0.0, 0.04, 10), rng.normal(0.2, 0.04, 10))
+            + _rows("20240905", "red", rng.normal(-0.4, 0.04, 10), rng.normal(0.05, 0.04, 10),
+                    dxs=rng.normal(-0.15, 0.02, 10), dys=rng.normal(0.0, 0.02, 10))
+            + _rows("20240905", "green", rng.normal(0.0, 0.04, 10), rng.normal(0.2, 0.04, 10),
+                    dxs=rng.normal(0.0, 0.5, 10), dys=rng.normal(0.0, 0.5, 10))     # FindCenter scattered
             + _rows("20240905", "green", [5.0], [5.0], accepted=False)              # rejected night: left out
             + _rows("20251027", "laser", [0.3] * 10, [0.0] * 10)                     # stacking shifts the centre
-            + _rows("20251027", "red", [-0.1] * 10, [0.0] * 10))
+            + _rows("20251027", "red", [-0.1] * 10, [0.0] * 10)
+            + _rows("20251106", "laser", [0.0] * 3, [0.0] * 3)
+            + _rows("20251106", "red", [-0.2] * 3, [0.0] * 3))                       # too few nights
     s = sco.summarize(rows).set_index(["segment", "line"])
     red, green = s.loc[("20240905", "red")], s.loc[("20240905", "green")]
-    assert red.use and abs(red.dx + 0.15) < 0.04 and abs(red.dy) < 0.04 and red.nights == 10
-    assert red["use contrast"] and abs(red["contrast dx"] + 0.4) < 0.1 and red["agreement max [px]"] < 0.5
-    assert not green["use contrast"] and green["contrast nights"] == 0        # contrast not recorded for green
-    assert green.use and abs(green.dy - 0.2) < 0.04 and green.rejected == 1
-    assert not s.loc[("20251027", "red")].use                 # laser control 0.3 px
-    assert not s.loc[("20251027", "green")].use               # no green nights
+    assert red.use and abs(red.dx + 0.4) < 0.05 and abs(red.dy - 0.05) < 0.05 and red.nights == 10
+    assert red["use circle"] and abs(red["circle dx"] + 0.15) < 0.05 and red["agreement max [px]"] < 0.3
+    assert green.use and abs(green.dy - 0.2) < 0.05 and green.rejected == 1
+    assert not green["use circle"]                            # FindCenter too scattered: contrast only
+    assert not s.loc[("20251027", "red")].use and "laser control 0.30 px" in s.loc[("20251027", "red")]["why not"]
+    assert s.loc[("20251106", "red")]["why not"] == "3 nights"
     text = sco.fpiinfo_entries(sco.summarize(rows))
-    assert "'minime10': [" in text and "datetime.datetime(2024, 9, 5)" in text and "2025, 10, 27" not in text
-    assert "'red_contrast': (" in text and "'green_contrast'" not in text
-    # a few nights only: not enough for an entry
-    few = sco.summarize(_rows("20240905", "laser", [0] * 3, [0] * 3) + _rows("20240905", "red", [0.1] * 3, [0] * 3))
-    assert not few.set_index("line").loc["red", "use"]
+    assert "'minime10': [" in text and "datetime.datetime(2024, 9, 5), {'red': (-0.4" in text
+    assert "'red_circle': (" in text and "'green_circle'" not in text
+    # unmeasured segments get an empty entry, so they do not inherit the previous segment's offsets
+    assert "datetime.datetime(2025, 10, 27), {}," in text and "datetime.datetime(2025, 11, 6), {}," in text
+    assert "no red (3 nights)" in text
 
 
 def test_night_offsets(monkeypatch):
     monkeypatch.setattr(sky_center, "stack_images", lambda fns: (np.zeros((4, 4)), len(fns)))
     monkeypatch.setattr(sky_center, "circle_center", lambda img: (250.02, 250.99))
-    def fake(fns, ins, g, agree_px):
-        assert agree_px == np.inf                 # judged against the known laser centre instead
+
+    def fake(fns, ins, g, trend):
+        assert trend is False
         if len(fns) < 20:
-            return {"center": None, "contrast_center": None, "accepted": False, "reason": "too_few_images"}
+            return {"center": None, "contrast_center": None, "circle_center": None,
+                    "accepted": False, "reason": "too_few_images"}
         far = len(fns) == 50
-        return {"center": (251.0, 251.0) if far else (249.85, 251.0), "contrast_center": (249.6, 251.05),
-                "accepted": True, "reason": None}
+        c = (251.5, 251.0) if far else (249.6, 251.05)
+        return {"center": c, "contrast_center": c, "circle_center": (249.85, 251.0), "accepted": True, "reason": None}
     monkeypatch.setattr(sky_center, "sky_center", fake)
     out = sco.night_offsets({"laser": ["l"] * 30, "red": ["r"] * 40, "green": ["g"] * 12}, (250.0, 251.0), {})
     assert out["laser"]["accepted"] and abs(out["laser"]["dx"] - 0.02) < 1e-9
-    assert out["red"]["accepted"] and abs(out["red"]["dx"] + 0.15) < 1e-9
     assert out["red"]["c_accepted"] and abs(out["red"]["cdx"] + 0.4) < 1e-9
-    assert not out["green"]["accepted"] and out["green"]["reason"] == "too_few_images"
-    # FindCenter 1 px from the laser centre: a failed estimate, not an offset (contrast still counts)
+    assert out["red"]["accepted"] and abs(out["red"]["dx"] + 0.15) < 1e-9
+    assert not out["green"]["c_accepted"] and out["green"]["reason"] == "too_few_images"
+    # contrast centre 1.5 px from the laser centre: a failed estimate, not an offset
     far = sco.night_offsets({"red": ["r"] * 50}, (250.0, 251.0), {})["red"]
-    assert not far["accepted"] and far["reason"] == "far_from_laser" and far["c_accepted"]
+    assert not far["c_accepted"] and far["reason"] == "far_from_laser" and far["accepted"]
     assert not sco.night_offsets({"laser": ["l"] * 3}, (250, 251), {})["laser"]["accepted"]
+
+
+def test_measured_offsets_cover_the_rollout_nights():
+    """The table in fpiinfo: the December 2025 minime10 nights are measured; the short
+    2025-10-27 segment is not, and does not take the 2025-08-04 offsets."""
+    get = fpiinfo.get_sky_center_offset
+    for line in ("red", "green"):
+        assert get("minime10", line, datetime.datetime(2025, 12, 8))[1]
+        assert get("minime12", line, datetime.datetime(2025, 12, 28))[1]
+        assert not get("minime10", line, datetime.datetime(2025, 10, 30))[1]
+    assert get("minime05", "red", datetime.datetime(2025, 12, 31))[1]
 
 
 def test_refit_lists_lines_without_offsets(monkeypatch):

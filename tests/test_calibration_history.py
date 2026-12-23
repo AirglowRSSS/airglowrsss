@@ -266,35 +266,88 @@ def test_circle_center_recovers_ring_centre():
     assert abs(cx - 151.3) < 0.1 and abs(cy - 148.6) < 0.1
 
 
-def test_sky_center_uses_circles_checked_by_contrast(monkeypatch):
+def test_sky_center_uses_contrast_centre(monkeypatch):
     img = rings(shape=(300, 300), center=(151.3, 148.6), period=1500.0)
     inst = {"N": 80, "N0": 0, "N1": 80}
     monkeypatch.setattr(sc, "stack_images", lambda fns: (img, 20))
-    out = sc.sky_center(["a"] * 20, inst, (150, 150))
+    out = sc.sky_center(["a"] * 20, inst, (150, 150), trend=False)
     assert out["accepted"] and out["reason"] is None
-    assert np.hypot(out["center"][0] - 151.3, out["center"][1] - 148.6) < 0.1
-    assert out["contrast_center"] is not None
-    # FindCenter far from the contrast estimate (a failed circle fit): not accepted
+    assert out["center"] == out["contrast_center"]
+    assert np.hypot(out["center"][0] - 151.3, out["center"][1] - 148.6) < 0.3
+    assert np.hypot(out["circle_center"][0] - 151.3, out["circle_center"][1] - 148.6) < 0.1
+    # a failed circle fit is only logged: the contrast centre is still used
     monkeypatch.setattr(sc, "circle_center", lambda im: (158.0, 148.6))
-    out = sc.sky_center(["a"] * 20, inst, (150, 150))
-    assert not out["accepted"] and out["reason"] == "methods_disagree" and out["center"] == (158.0, 148.6)
-    assert out["agreement_px"] == pytest.approx(6.7, abs=0.15)
+    out2 = sc.sky_center(["a"] * 20, inst, (150, 150), trend=False)
+    assert out2["accepted"] and out2["center"] == out["center"] and out2["circle_agreement_px"] > 6
 
 
-def test_sky_center_compares_corrected_estimates(monkeypatch):
-    """Each estimate less its own offset from the laser centre must agree within agree_px."""
+def test_sky_center_circle_agreement_uses_both_offsets(monkeypatch):
     monkeypatch.setattr(sc, "stack_images", lambda fns: (np.zeros((4, 4)), 20))
-    monkeypatch.setattr(sc, "find_center", lambda img, ins, g: ((99.6, 100.1), 1.0, 3.5))   # contrast: -0.4 px bias
-    monkeypatch.setattr(sc, "circle_center", lambda img: (100.1, 100.3))                    # FindCenter: +0.1, +0.2
-    out = sc.sky_center(["a"] * 20, {}, (100, 100))                                         # 0.54 px apart raw
-    assert not out["accepted"] and out["agreement_px"] == pytest.approx(np.hypot(0.5, 0.2))
-    out = sc.sky_center(["a"] * 20, {}, (100, 100), offset=(0.1, 0.2), contrast_offset=(-0.4, 0.0))
-    assert out["accepted"] and out["agreement_px"] == pytest.approx(0.0, abs=1e-9)
-    assert out["center"] == (100.1, 100.3)                       # returned uncorrected; choose_center corrects it
-    # a failed FindCenter is still caught after the correction
-    monkeypatch.setattr(sc, "circle_center", lambda img: (100.9, 100.6))
-    out = sc.sky_center(["a"] * 20, {}, (100, 100), offset=(0.1, 0.2), contrast_offset=(-0.4, 0.0))
-    assert not out["accepted"] and out["reason"] == "methods_disagree"
+    monkeypatch.setattr(sc, "find_center", lambda img, ins, g, **k: ((99.6, 100.1), 1.0, 3.5))
+    monkeypatch.setattr(sc, "circle_center", lambda img: (100.1, 100.3))
+    out = sc.sky_center(["a"] * 20, {}, (100, 100), trend=False)
+    assert out["circle_agreement_px"] == pytest.approx(np.hypot(0.5, 0.2))
+    out = sc.sky_center(["a"] * 20, {}, (100, 100), offset=(-0.4, 0.0), circle_offset=(0.1, 0.2), trend=False)
+    assert out["circle_agreement_px"] == pytest.approx(0.0, abs=1e-9)
+    assert out["center"] == (99.6, 100.1)                  # returned uncorrected; choose_center corrects it
+
+
+def _windows(monkeypatch, centres, peaks=None):
+    """Fake per-window stacks: window k's contrast centre is centres[k]."""
+    import datetime
+    t0 = datetime.datetime(2025, 12, 8, 19, 0)
+    fns = [f"w{k // 12}_{k % 12}" for k in range(12 * len(centres))]
+    times = [t0 + datetime.timedelta(minutes=5 * k) for k in range(len(fns))]
+    monkeypatch.setattr(sc, "stack_images", lambda f: (int(f[0][1:].split("_")[0]), len(f)))
+    peaks = peaks or [1.0] * len(centres)
+    monkeypatch.setattr(sc, "find_center", lambda img, ins, g, half, step: (centres[img], peaks[img], 1.0))
+    return fns, times, t0
+
+
+def test_center_trend_follows_the_windows(monkeypatch):
+    centres = [(100.0 + 0.05 * k, 200.0 - 0.04 * k) for k in range(8)]      # steady drift
+    fns, times, t0 = _windows(monkeypatch, centres)
+    tr = sc.center_trend(fns, {}, (100.2, 199.8), 1.0, times=times)
+    assert tr["t0"] == "2025-12-08 19:00:00" and tr["degree"] == 2 and len(tr["windows"]) == 8
+    assert all(w["used"] for w in tr["windows"])
+    assert tr["x"][0] == pytest.approx(100.0, abs=1e-6) and tr["x"][-1] == pytest.approx(100.35, abs=1e-6)
+    assert tr["y"][-1] == pytest.approx(200.0 - 0.28, abs=1e-6)
+    assert tr["t"][0] == pytest.approx(27.5 * 60) and tr["t"][-1] == pytest.approx((7 * 60 + 27.5) * 60)
+
+
+def test_center_trend_skips_bad_windows_and_needs_enough(monkeypatch):
+    centres = [(100.0, 200.0), (100.1, 200.0), (103.0, 200.0), (100.2, 200.0), (100.3, 200.0)]
+    peaks = [1.0, 1.0, 1.0, 0.2, 1.0]                  # window 2 jumps, window 3 is faint
+    fns, times, t0 = _windows(monkeypatch, centres, peaks)
+    tr = sc.center_trend(fns, {}, (100.1, 200.0), 1.0, times=times)
+    assert [w["used"] for w in tr["windows"]] == [True, True, False, False, True]
+    assert tr["degree"] == 1
+    # only two usable windows: no trend
+    fns, times, t0 = _windows(monkeypatch, centres[:3], [1.0, 0.1, 1.0])
+    assert sc.center_trend(fns, {}, (100.1, 200.0), 1.0, times=times) is None
+    # a short last window joins the one before
+    steady = [(100.0, 200.0), (100.1, 200.0), (100.2, 200.0), (100.3, 200.0)]
+    fns, times, t0 = _windows(monkeypatch, steady)
+    tr = sc.center_trend(fns[:12 * 3 + 4], {}, (100.1, 200.0), 1.0, times=times[:12 * 3 + 4])
+    assert [w["n"] for w in tr["windows"]] == [12, 12, 16]
+
+
+def test_zenith_center_functions():
+    """ParameterFit's zenith-mode centre: each image's own time, held at the ends."""
+    import datetime
+    import pytz
+    from airglow import FPI
+    local = pytz.timezone("America/Lima")
+    trend = {"t0": "2025-12-08 19:00:00", "t": [600.0, 3600.0, 7200.0], "x": [100.0, 100.3, 100.9], "y": [200, 199.7, 199.1]}
+    lt0, cx, cy = FPI.zenith_center_functions(trend, local)
+
+    def at(h, m):       # as ParameterFit: (localize(LocalTime) - lt0).seconds
+        return (local.localize(datetime.datetime(2025, 12, 8, h, m)) - lt0).seconds
+    assert cx(at(19, 10)) == pytest.approx(100.0) and cx(at(20, 0)) == pytest.approx(100.3)
+    assert cx(at(20, 30)) == pytest.approx(100.6) and cy(at(20, 30)) == pytest.approx(199.4)
+    assert cx(at(18, 0)) == pytest.approx(100.0)                         # before the trend: first value
+    t = (local.localize(datetime.datetime(2025, 12, 9, 6, 0)) - lt0).seconds  # next morning, after midnight
+    assert cx(t) == pytest.approx(100.9)
 
 
 def test_sky_center_offset_lookup(monkeypatch):
@@ -358,16 +411,19 @@ def test_no_laser_calibration_uses_history_and_sky_centre(monkeypatch):
     cal = {"params": dict(PARAMS, b0=2.3), "center": [256.0, 261.0], "night": "20250101",
            "age_days": 4, "across_break": False}
     calls = []
+    trend = {"t0": "2025-06-01 19:00:00", "t": [0.0, 3600.0], "x": [256.7, 256.9], "y": [261.1, 260.9],
+             "windows": [{"t": 0.0, "n": 12, "x": 256.7, "y": 261.1, "peak": 1.0, "used": True}], "degree": 1}
 
     def fake_sky_center(fns, i, g, **k):
         calls.append(k)
-        return {"center": (256.8, 261.0), "contrast_center": (256.5, 261.0), "contrast_ratio": 3.6,
-                "n_images": 50, "agreement_px": 0.1, "accepted": True, "reason": None}
+        return {"center": (256.8, 261.0), "contrast_center": (256.8, 261.0), "contrast_ratio": 3.6,
+                "circle_center": (257.0, 261.0), "circle_agreement_px": 0.1, "trend": trend,
+                "n_images": 50, "accepted": True, "reason": None}
     monkeypatch.setattr(FPIprocess.sky_center, "sky_center", fake_sky_center)
     log = Log()
     import datetime
     monkeypatch.setitem(FPIprocess.fpiinfo._sky_center_offsets, "minime05",
-                        [(datetime.datetime(2025, 1, 1), {"red": (0.3, -0.1), "red_contrast": (-0.2, 0.0),
+                        [(datetime.datetime(2025, 1, 1), {"red": (0.3, -0.1), "red_circle": (0.5, -0.1),
                                                           "green": (0.0, 0.2)}, "test")])
     out, info = FPIprocess._no_laser_calibration(inst, cal, ["f"] * 50, log, log, "minime05",
                                                  sky_line_tag="XR", dn=datetime.datetime(2025, 6, 1))
@@ -376,23 +432,25 @@ def test_no_laser_calibration_uses_history_and_sky_centre(monkeypatch):
     assert "calibration centre (256.00, 261.00)" in log.text
     assert info["calibration_source"] == "history" and info["center_source"] == "sky"
     assert info["sky_center_offset"] == [0.3, -0.1] and info["sky_center_offset_measured"]
-    # both offsets measured: the check compares corrected estimates, with the tight limit
-    assert calls[-1] == {"agree_px": 0.5, "offset": (0.3, -0.1), "contrast_offset": (-0.2, 0.0)}
-    assert info["sky_center_contrast_offset"] == [-0.2, 0.0] and info["sky_center_agree_limit_px"] == 0.5
+    assert calls[-1] == {"offset": (0.3, -0.1), "circle_offset": (0.5, -0.1)}
+    # the time trend, corrected by the same offset, goes to ParameterFit
+    assert out["center_trend"]["x"] == pytest.approx([256.4, 256.6]) and out["center_trend"]["y"] == pytest.approx([261.2, 261.0])
+    assert info["center_trend"] == out["center_trend"] and info["center_trend_windows"][0]["used"]
+    assert "Centre trend from 1 of 1 windows" in log.text
     assert info["center_disagreement_px"] == pytest.approx(np.hypot(0.5, 0.1)) and not info["center_break"]
     assert not log.warnings
 
-    # green: the sky offset is applied, but without a contrast offset the check is uncorrected and wider
+    # green: its own offset; no circle offset measured, so that one is zero
     log = Log()
     out, info = FPIprocess._no_laser_calibration(inst, cal, ["f"] * 50, log, log, "minime05",
                                                  sky_line_tag="XG", dn=datetime.datetime(2025, 6, 1))
     assert out["default_params"]["center"] == pytest.approx((256.8, 260.8))
-    assert calls[-1] == {"agree_px": 0.75, "offset": (0.0, 0.0), "contrast_offset": (0.0, 0.0)}
+    assert calls[-1] == {"offset": (0.0, 0.2), "circle_offset": (0.0, 0.0)}
     assert not log.warnings
 
     # nothing measured (another instrument): sky centre used uncorrected, with a warning
     log = Log()
-    out, info = FPIprocess._no_laser_calibration(inst, cal, ["f"] * 50, log, log, "minime10",
+    out, info = FPIprocess._no_laser_calibration(inst, cal, ["f"] * 50, log, log, "minime99",
                                                  sky_line_tag="XG", dn=datetime.datetime(2025, 6, 1))
     assert out["default_params"]["center"] == (256.8, 261.0) and not info["sky_center_offset_measured"]
     assert log.warnings[0]["label"] == "warning:sky_center_offset"

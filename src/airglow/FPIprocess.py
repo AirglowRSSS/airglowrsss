@@ -319,55 +319,69 @@ def _no_laser_calibration(instrument, calibration, sky_fns, logfile, warning_log
     calib_center = tuple(instrument['default_params']['center'])
     line = fpi_names.line_of(sky_line_tag) if sky_line_tag else None
     offset, measured = ((0.0, 0.0), False)
-    c_offset, c_measured = ((0.0, 0.0), False)
+    circle_offset = (0.0, 0.0)
     if line and dn is not None:
         offset, measured = fpiinfo.get_sky_center_offset(instr_name, line, dn)
-        c_offset, c_measured = fpiinfo.get_sky_center_offset(instr_name, line + '_contrast', dn)
-    corrected = measured and c_measured
-    agree_px = sky_center.AGREE_PX if corrected else sky_center.AGREE_PX_UNCORRECTED
+        circle_offset = fpiinfo.get_sky_center_offset(instr_name, line + '_circle', dn)[0]
     sky = None
     if sky_fns:
         try:
-            sky = sky_center.sky_center(sky_fns, instrument, calib_center, agree_px=agree_px,
-                                        offset=offset if corrected else (0.0, 0.0),
-                                        contrast_offset=c_offset if corrected else (0.0, 0.0))
+            sky = sky_center.sky_center(sky_fns, instrument, calib_center, offset=offset, circle_offset=circle_offset)
         except Exception as e:
             logfile.write(stamp() + 'Sky-fringe centre failed (%s); using the calibration centre.\n' % e)
     center, source, dist, sky_break = calibration_history.choose_center(calib_center, sky, offset)
+    trend = None
     if source == 'sky':
         instrument = calibration_history.apply_calibration(instrument, center=center)
+        if sky.get('trend'):
+            t = sky['trend']
+            trend = {'t0': t['t0'], 't': list(t['t']),
+                     'x': [float(v - offset[0]) for v in t['x']], 'y': [float(v - offset[1]) for v in t['y']]}
+            instrument['center_trend'] = trend          # FPI.ParameterFit: each image's own centre
         if not measured:
             warning_log.add(message='No sky-centre offset measured for %s %s light (fpiinfo._sky_center_offsets); '
                                     'the sky centre was used uncorrected.' % (instr_name, line or sky_line_tag),
                             title='Sky-centre offset not measured',
                             label='warning:sky_center_offset')
+    windows = (sky or {}).get('trend', {}) or {}
+    windows = windows.get('windows', [])
     info.update({
         'center_source': 'sky' if source == 'sky' else info['calibration_source'],
         'center_used': [float(v) for v in center],
         'sky_center': None if sky is None or sky['center'] is None else [float(v) for v in sky['center']],
-        'sky_center_contrast': None if sky is None or sky.get('contrast_center') is None
-        else [float(v) for v in sky['contrast_center']],
+        'sky_center_circle': None if sky is None or sky.get('circle_center') is None
+        else [float(v) for v in sky['circle_center']],
+        'sky_center_circle_agreement_px': None if sky is None else sky.get('circle_agreement_px'),
         'sky_center_ratio': None if sky is None else sky['contrast_ratio'],
         'sky_center_status': None if sky is None else ('accepted' if sky['accepted'] else sky['reason']),
         'sky_center_offset': [float(v) for v in offset],
         'sky_center_offset_measured': bool(measured),
-        'sky_center_contrast_offset': [float(v) for v in c_offset],
-        'sky_center_agreement_px': None if sky is None else sky.get('agreement_px'),
-        'sky_center_agree_limit_px': agree_px,
+        'center_trend': trend,
+        'center_trend_windows': [dict(w) for w in windows],
         'center_disagreement_px': dist,
         'center_break': bool(sky_break),
     })
     if sky is not None:
-        logfile.write(stamp() + 'Sky-fringe centre %s (contrast estimate %s, ratio %s; methods %s apart, limit %.2f; %s); '
-                                'offset (%.2f, %.2f)%s; '
-                                'calibration centre (%.2f, %.2f); using the %s centre (%.2f, %.2f)%s.\n'
+        logfile.write(stamp() + 'Sky-fringe centre %s (contrast ratio %s, %s; circle fit %s, %s from it after both offsets); '
+                                'offset (%.2f, %.2f)%s; calibration centre (%.2f, %.2f); using the %s centre (%.2f, %.2f)%s.\n'
                       % ('(%.2f, %.2f)' % tuple(sky['center']) if sky['center'] else 'none',
-                         '(%.2f, %.2f)' % tuple(sky['contrast_center']) if sky.get('contrast_center') else 'none',
                          'n/a' if sky['contrast_ratio'] is None else '%.2f' % sky['contrast_ratio'],
-                         'n/a' if sky.get('agreement_px') is None else '%.2f px' % sky['agreement_px'], agree_px,
-                         info['sky_center_status'], offset[0], offset[1], '' if measured else ' (not measured)',
+                         info['sky_center_status'],
+                         '(%.2f, %.2f)' % tuple(sky['circle_center']) if sky.get('circle_center') else 'none',
+                         'n/a' if sky.get('circle_agreement_px') is None else '%.2f px' % sky['circle_agreement_px'],
+                         offset[0], offset[1], '' if measured else ' (not measured)',
                          calib_center[0], calib_center[1], 'sky' if source == 'sky' else 'calibration',
                          center[0], center[1], '' if dist is None else ', %.2f px from the calibration' % dist))
+        if windows:
+            used = [w for w in windows if w['used']]
+            if trend:
+                logfile.write(stamp() + 'Centre trend from %i of %i windows of the night (degree %i): x %.2f to %.2f, '
+                                        'y %.2f to %.2f (range %.2f, %.2f px).\n'
+                              % (len(used), len(windows), sky['trend']['degree'], min(trend['x']), max(trend['x']),
+                                 min(trend['y']), max(trend['y']), max(trend['x']) - min(trend['x']),
+                                 max(trend['y']) - min(trend['y'])))
+        elif sky['accepted']:
+            logfile.write(stamp() + 'No centre trend (too few usable windows); the night centre is used for every image.\n')
     if sky_break:
         warning_log.add(message='Sky-fringe centre of %s is %.1f px from its calibration centre: the '
                                 'instrument may have moved or been refocused (calibration break). '

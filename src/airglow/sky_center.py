@@ -3,26 +3,28 @@ Fringe centre from the night's sky images, for nights without a usable laser (P1
 
 Each sky image is normalised by its own median level and the night is
 median-stacked, so a few bright images (twilight, moon, cloud) cannot dominate.
-The centre comes from the stack by the laser's own method (FPI.FindCenter:
-circles fitted to the bright fringes), so laser and sky centres are measured
-the same way. A second, independent estimate (the point of greatest ring
-contrast) only checks it: FindCenter can fail on faint fringes. Each estimate
-is first corrected by its own offset from the laser centre (measured per
-instrument and line on laser nights, fpiinfo.get_sky_center_offset), and the
-two corrected centres must agree within AGREE_PX (AGREE_PX_UNCORRECTED when
-the offsets are not measured).
+The centre is the point of greatest ring contrast (find_center): the stack is
+collapsed into the equal-area annular profile the fit uses, a cubic radial
+falloff removed, and the spread of what remains maximised (a wrong centre
+smears the rings). It is less the instrument's measured offset of this
+estimate from the laser centre, per line and calibration segment
+(fpiinfo.get_sky_center_offset; removed by calibration_history.choose_center).
 
-On 16 laser nights of 2025 (minime05/10/11/12) FindCenter on the stacked laser
-images was within 0.03 px of the stored laser centre; on the stacked sky
-images it was 0.08-0.24 px from it, an offset that differs by instrument and
-line (calibration_history.choose_center removes it, from
-fpiinfo.get_sky_center_offset). The contrast method was biased by up to
-0.4 px even on laser images (minime10), so it is not used for the centre.
-FindCenter failed on 3 of 28 sky stacks (0.8 to 59 px off); the contrast
-estimate was then 0.95 px or more away. Uncorrected, good nights differed by up
-to 0.62 px (minime10 green), mostly from the contrast method's own bias (it puts
-the minime10 laser centre 0.38 px off in x); with each method's bias removed,
-by at most 0.35 px.
+The rings are not quite concentric (minime10: the circle fitted to each laser
+ring moves ~0.6 px from the inner to the outer rings, as from a slight tilt),
+so each centre finder lands on its own point; the offset is that difference,
+steady per instrument and line. On 357 sky stacks of good laser nights
+(2021-2026, minime05/10/11/12) the corrected contrast centre was within
+0.20 px of the laser centre for 95% (0.35 px for 99%, worst 0.76 px). The
+laser's own method (FPI.FindCenter, circles fitted to the bright fringes) did
+as well when it worked, but failed by 2-92 px on ~10% of sky stacks; it is
+only logged for comparison (circle_center).
+
+The laser centre drifts during the night (minime10: up to 0.4 px), and the
+fit of a laser night follows it. center_trend follows it on the sky: the
+contrast centre of consecutive windows of WINDOW_IMAGES images, smoothed in
+time. On two minime10 nights the windows followed the laser drift with
+correlation 0.87-0.99 and ~0.05 px rms scatter.
 """
 import numpy as np
 from scipy import optimize
@@ -35,8 +37,15 @@ COARSE_STEP_PX = 2
 # against nights without visible fringes (cloud, no airglow).
 MIN_CONTRAST_RATIO = 2.5
 MIN_IMAGES = 10
-AGREE_PX = 0.5               # the two corrected estimates must agree within this
-AGREE_PX_UNCORRECTED = 0.75  # ... or this, when the offsets are not measured
+
+# Time trend of the centre (center_trend)
+WINDOW_IMAGES = 12           # images per window
+MIN_WINDOW_IMAGES = 6        # a shorter last window joins the one before
+WINDOW_HALF_PX = 2           # search box around the night centre, px (drift seen: <= 0.5 px)
+WINDOW_STEP_PX = 1
+MIN_WINDOW_PEAK = 0.5        # a window counts if its peak contrast is >= this fraction of the night's
+MAX_WINDOW_SHIFT_PX = 1.0    # ... and its centre within this of the night centre
+MIN_WINDOWS = 3              # fewer good windows: no trend, the night centre for every image
 
 
 def stack_images(sky_fns):
@@ -97,18 +106,81 @@ def circle_center(img):
     return float(cx), float(cy)
 
 
-def sky_center(sky_fns, instrument, guess, min_ratio=MIN_CONTRAST_RATIO, agree_px=AGREE_PX,
-               offset=(0.0, 0.0), contrast_offset=(0.0, 0.0)):
-    """Fringe centre of the night's sky images (FindCenter on the stack).
+def image_times(fns):
+    """LocalTime (naive datetime) of each image, None where unreadable."""
+    from airglow import FPI
 
-    Returns a dict: center (or None; FindCenter's, uncorrected), contrast_center,
-    contrast_ratio, n_images, agreement_px, accepted, reason. The centre is
-    accepted only with enough images, a clear contrast peak, and FindCenter less
-    offset within agree_px of the contrast estimate less contrast_offset (each
-    method's offset from the laser centre).
+    out = []
+    for fn in fns:
+        try:
+            out.append(FPI.ReadIMG(fn).info['LocalTime'])
+        except Exception:
+            out.append(None)
+    return out
+
+
+def center_trend(sky_fns, instrument, night_center, night_peak, times=None):
+    """Time trend of the contrast centre over the night (uncorrected).
+
+    The images, in time order, are split into windows of WINDOW_IMAGES; each
+    window's contrast centre is searched near night_center. A window counts if
+    its peak contrast is at least MIN_WINDOW_PEAK of night_peak and its centre
+    within MAX_WINDOW_SHIFT_PX of night_center. With MIN_WINDOWS or more, a
+    polynomial in time (degree 1 up to 5 windows, else 2) is fitted to them.
+    Returns {'t0': naive LocalTime string, 't': seconds after t0, 'x', 'y':
+    the smoothed centre (held at its end values outside the windows), 'windows':
+    [{'t', 'n', 'x', 'y', 'peak', 'used'}], 'degree'}, or None without a trend.
+    """
+    if times is None:
+        times = image_times(sky_fns)
+    pairs = sorted((t, f) for t, f in zip(times, sky_fns) if t is not None)
+    if len(pairs) < MIN_WINDOWS * MIN_WINDOW_IMAGES:
+        return None
+    groups = [pairs[k:k + WINDOW_IMAGES] for k in range(0, len(pairs), WINDOW_IMAGES)]
+    if len(groups) > 1 and len(groups[-1]) < MIN_WINDOW_IMAGES:
+        last = groups.pop()
+        groups[-1] = groups[-1] + last
+    t0 = pairs[0][0]
+    windows = []
+    for g in groups:
+        tmid = float(np.mean([(t - t0).total_seconds() for t, _ in g]))
+        w = {'t': tmid, 'n': len(g), 'x': None, 'y': None, 'peak': None, 'used': False}
+        stacked = stack_images([f for _, f in g])
+        if stacked is not None and stacked[1] >= MIN_WINDOW_IMAGES:
+            (cx, cy), peak, _ = find_center(stacked[0], instrument, night_center,
+                                            half=WINDOW_HALF_PX, step=WINDOW_STEP_PX)
+            w.update(x=cx, y=cy, peak=peak)
+            w['used'] = bool(np.isfinite(peak) and peak >= MIN_WINDOW_PEAK * night_peak
+                             and np.hypot(cx - night_center[0], cy - night_center[1]) <= MAX_WINDOW_SHIFT_PX)
+        windows.append(w)
+    good = [w for w in windows if w['used']]
+    if len(good) < MIN_WINDOWS:
+        return None
+    tw = np.array([w['t'] for w in good])
+    deg = 1 if len(good) <= 5 else 2
+    px = np.polyfit(tw, [w['x'] for w in good], deg)
+    py = np.polyfit(tw, [w['y'] for w in good], deg)
+    tt = np.linspace(tw.min(), tw.max(), 100)
+    return {'t0': t0.strftime('%Y-%m-%d %H:%M:%S'), 't': tt.tolist(),
+            'x': np.polyval(px, tt).tolist(), 'y': np.polyval(py, tt).tolist(),
+            'windows': windows, 'degree': deg}
+
+
+def sky_center(sky_fns, instrument, guess, min_ratio=MIN_CONTRAST_RATIO, offset=(0.0, 0.0),
+               circle_offset=(0.0, 0.0), trend=True):
+    """Fringe centre of the night's sky images: the contrast centre of the stack,
+    and its time trend (center_trend), both uncorrected (choose_center removes
+    the offset).
+
+    Returns a dict: center (or None), contrast_center (the same), contrast_ratio,
+    n_images, circle_center (FPI.FindCenter on the stack, for comparison only),
+    circle_agreement_px (the two after removing offset and circle_offset; None if
+    either is unknown), trend (or None), accepted, reason. Accepted with enough
+    images and a clear contrast peak (contrast ratio >= min_ratio).
     """
     out = {'center': None, 'contrast_center': None, 'contrast_ratio': None, 'n_images': 0,
-           'agreement_px': None, 'accepted': False, 'reason': None}
+           'circle_center': None, 'circle_agreement_px': None, 'trend': None,
+           'accepted': False, 'reason': None}
     if len(sky_fns) < MIN_IMAGES:
         out['reason'] = 'too_few_images'
         return out
@@ -121,22 +193,24 @@ def sky_center(sky_fns, instrument, guess, min_ratio=MIN_CONTRAST_RATIO, agree_p
     if n < MIN_IMAGES:
         out['reason'] = 'too_few_images'
         return out
-    contrast, _, ratio = find_center(img, instrument, guess)
+    contrast, peak, ratio = find_center(img, instrument, guess)
     out['contrast_center'], out['contrast_ratio'] = contrast, ratio
     if not np.isfinite(ratio) or ratio < min_ratio:
         out['reason'] = 'low_contrast'
         return out
-    try:
-        center = circle_center(img)
-    except Exception:
-        out['reason'] = 'circle_fit_failed'
-        return out
-    out['center'] = center
-    d = float(np.hypot((center[0] - offset[0]) - (contrast[0] - contrast_offset[0]),
-                       (center[1] - offset[1]) - (contrast[1] - contrast_offset[1])))
-    out['agreement_px'] = d if np.isfinite(d) else None
-    if not np.isfinite(d) or d > agree_px:
-        out['reason'] = 'methods_disagree'
-        return out
+    out['center'] = contrast
     out['accepted'] = True
+    try:
+        c = circle_center(img)
+        if np.all(np.isfinite(c)):
+            out['circle_center'] = c
+            out['circle_agreement_px'] = float(np.hypot((c[0] - circle_offset[0]) - (contrast[0] - offset[0]),
+                                                        (c[1] - circle_offset[1]) - (contrast[1] - offset[1])))
+    except Exception:
+        pass
+    if trend:
+        try:
+            out['trend'] = center_trend(sky_fns, instrument, contrast, peak)
+        except Exception:
+            out['trend'] = None
     return out
