@@ -85,6 +85,13 @@ REVIEW_MAX_NIGHTS = 4
 NEEDS_DECISION = ("differ", "new_segment")
 
 
+def bracket_t2(br):
+    """Whether the bracket makes a night T2: undecided ('differ', 'new_segment'),
+    or an override marked T2 (a guess)."""
+    v = (br or {}).get("verdict")
+    return v in NEEDS_DECISION or (v == "override" and br.get("t_flag") == 2)
+
+
 def bracket_action(br, nights=None):
     """What an undecided bracket needs: 'decide' (a manual break or an override
     before --write: a new segment, a centre shift > BREAK_PX, or a 'differ'
@@ -579,9 +586,9 @@ def find_calibration(s3_client, bucket, instrument, site, date, search="backward
     date = _date_str(date)
     y = int(date[:4])
     from airglow import fpiinfo
-    override = fpiinfo.get_calibration_override(instrument, date) if use_override else None
+    override = fpiinfo.get_calibration_override(instrument, date, with_flag=True) if use_override else None
     if override is not None:
-        night, note = override
+        night, note, flag = override
         br = {}
         if night in ("before", "after", "nearest"):
             auto = find_calibration(s3_client, bucket, instrument, site, date, search="nearest",
@@ -599,7 +606,7 @@ def find_calibration(s3_client, bucket, instrument, site, date, search="backward
         cal["bracket"] = {"before": br.get("before"), "after": br.get("after"), "gap_days": br.get("gap_days"),
                           "scores": br.get("scores", {}), "center_shift_px": br.get("center_shift_px"),
                           "verdict": "override", "reasons": br.get("reasons", []), "note": note,
-                          "automatic": br.get("verdict")}
+                          "automatic": br.get("verdict"), "t_flag": flag}
         return cal
     keys = list_dates(s3_client, bucket, instrument,
                       range(y - years_back, y + (2 if search == "nearest" else 1)), prefix)

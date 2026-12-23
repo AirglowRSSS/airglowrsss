@@ -1897,12 +1897,28 @@ def get_calibration_breaks(instr_name):
 #   'before'    the laser night before the outage
 #   'after'     the laser night after it
 #   'nearest'   the automatic choice, inspected and accepted
-# An overridden night is no longer T2 for the bracket (age limits still apply).
+# An overridden night is no longer T2 for the bracket (age limits still apply),
+# unless the entry ends with a T flag of 2 (the choice is a guess: the cause of
+# the change is unknown).
 # scripts/check_calibration_brackets.py --review lists the stretches still to
 # decide, as lines to paste here; then refit them with
 # scripts/refit_fpi_nights.py -i <instrument> --overrides.
-#   {instrument: [(first, last, calibration, note), ...]}
+#   {instrument: [(first, last, calibration, note[, 2]), ...]}
 _calibration_overrides = {
+    'minime10': [
+        ('20240720', '20240815', 'before',
+         'CCD replaced ~2024-09-04; before that the laser was unusable but the instrument unchanged'),
+        ('20251115', '20260403', 'before',
+         'laser died Nov 2025, new laser installed Apr 2026; instrument otherwise unchanged'),
+    ],
+    'minime11': [
+        ('20220902', '20220914', 'nearest',
+         'instrument issues Sep 2022, no components replaced, cause unknown', 2),
+        ('20230910', '20231026', 'before',
+         'laser failed Sep 2023, replaced Oct 2023; instrument otherwise unchanged'),
+        ('20260310', '20260322', 'nearest',
+         'issues Mar 2026, cause never found, resolved itself', 2),
+    ],
 }
 
 
@@ -1911,18 +1927,19 @@ def _as_datetime(d):
 
 
 def get_calibration_overrides(instr_name):
-    """[(first datetime, last datetime, calibration, note), ...] of an instrument."""
-    return [(_as_datetime(a), _as_datetime(b), night, note)
-            for a, b, night, note in _calibration_overrides.get(instr_name, [])]
+    """[(first datetime, last datetime, calibration, note, t_flag or None), ...] of an instrument."""
+    return [(_as_datetime(e[0]), _as_datetime(e[1]), e[2], e[3], e[4] if len(e) > 4 else None)
+            for e in _calibration_overrides.get(instr_name, [])]
 
 
-def get_calibration_override(instr_name, date):
+def get_calibration_override(instr_name, date, with_flag=False):
     """(calibration, note) chosen by hand for a night (YYYYMMDD or datetime),
-    or None. calibration: 'YYYYMMDD', 'before', 'after' or 'nearest'."""
+    or None; with_flag: (calibration, note, t_flag or None). calibration:
+    'YYYYMMDD', 'before', 'after' or 'nearest'."""
     date = _as_datetime(date)
-    for start, end, night, note in get_calibration_overrides(instr_name):
+    for start, end, night, note, flag in get_calibration_overrides(instr_name):
         if start <= date <= end:
-            return night, note
+            return (night, note, flag) if with_flag else (night, note)
     return None
 
 

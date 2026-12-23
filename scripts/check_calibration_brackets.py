@@ -87,7 +87,7 @@ def stretches(instrument, nights, records):
     for r in rows:
         key = r.pop("_key")
         br = {"verdict": r["verdict"], "center_shift_px": r["shift px"]}
-        r["action"] = ch.bracket_action(br, r["nights"])
+        r["action"] = ch.bracket_action(br, r["nights"]) or ""
         ov = {fpiinfo.get_calibration_override(instrument, d) for d in (r["first"], r["last"])}
         ov.discard(None)
         r["override"] = "; ".join(f"{night} ({note})" for night, note in sorted(ov)) if ov else ""
@@ -145,7 +145,8 @@ def main():
         for instrument, g in df.groupby("instrument"):
             print(f"\n=== {instrument}: stretches without a usable laser "
                   f"(scores: |after - before| / normal scatter; > {ch.BRACKET_MAX_MAD:g} differs) ===")
-            print(g.drop(columns=["instrument"]).to_string(index=False))
+            g = g.drop(columns=["instrument"] + (["override"] if (g.override == "").all() else []))
+            print(g.to_string(index=False))
         print("\n=== Summary: stretches (nights) by verdict ===")
         for col in ("verdict", "raw verdict"):
             t = df.groupby(["instrument", col]).agg(stretches=("nights", "size"), nights=("nights", "sum"))
@@ -169,11 +170,11 @@ def main():
             if len(v):
                 print(f"  centre shift [px] {np.median(v):.2f} {np.percentile(v, 95):.2f} {v.max():.2f}"
                       f"   ({(v > ch.BRACKET_CENTER_MIN_PX).sum()} of {len(v)} above {ch.BRACKET_CENTER_MIN_PX:g} px)")
-            flagged = short[short.action.notna()]
+            flagged = short[short.action != ""]
             print(f"  short gaps needing a decision: {len(flagged)} of {len(short)}"
                   + ("" if flagged.empty else ": " + ", ".join(f"{r.instrument} {r.first} ({r.reasons or r.verdict})"
                                                             for r in flagged.itertuples())))
-        todo = df[df.action.notna() & (df.override == "")]
+        todo = df[(df.action != "") & (df.override == "")]
         done = df[df.override != ""]
         print(f"\n=== Review log: {len(todo)} undecided stretches ({int(todo.nights.sum()) if len(todo) else 0} nights)"
               f", {len(done)} with an override ===")

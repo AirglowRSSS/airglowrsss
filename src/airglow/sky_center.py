@@ -214,3 +214,19 @@ def sky_center(sky_fns, instrument, guess, min_ratio=MIN_CONTRAST_RATIO, offset=
         except Exception:
             out['trend'] = None
     return out
+
+
+SIDE_MARGIN_PX = 1.0
+
+
+def side_of(sky, before, after, margin=SIDE_MARGIN_PX):
+    """Which laser night's centre a night's sky centre (offset removed) is
+    nearer: ('before' | 'after' | 'unclear', distance to before, to after).
+    'unclear' unless one is nearer by more than margin px, or sky is None."""
+    if sky is None:
+        return "unclear", None, None
+    db = float(np.hypot(sky[0] - before[0], sky[1] - before[1]))
+    da = float(np.hypot(sky[0] - after[0], sky[1] - after[1]))
+    if abs(db - da) <= margin:
+        return "unclear", round(db, 2), round(da, 2)
+    return ("before" if db < da else "after"), round(db, 2), round(da, 2)

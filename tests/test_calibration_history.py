@@ -681,3 +681,33 @@ def test_find_calibration_nearest_with_no_later_records():
         ch.put_record(s3, "b", r)
     cal = ch.find_calibration(s3, "b", "minime05", "uao", "20250205", search="nearest")
     assert cal["night"] == "20250130" and cal["bracket"]["verdict"] == "one_sided"
+
+
+
+def test_override_marked_t2(monkeypatch):
+    from airglow import fpiinfo
+    from airglow.FPIprocess import _calibration_t_flag
+    s3 = FakeS3()
+    for r in _outage({"b0": 0.05}):
+        ch.put_record(s3, "b", r)
+    monkeypatch.setitem(fpiinfo._calibration_overrides, "minime05",
+                        [("20250121", "20250204", "nearest", "cause unknown", 2)])
+    assert fpiinfo.get_calibration_override("minime05", "20250123") == ("nearest", "cause unknown")
+    cal = ch.find_calibration(s3, "b", "minime05", "uao", "20250123", search="nearest")
+    assert cal["bracket"]["t_flag"] == 2 and ch.bracket_t2(cal["bracket"])
+    res = {"reference": "zenith", "calibration_source": "history", "calibration_age_days": 3,
+           "calibration_night": cal["night"], "sky_center_status": "accepted", "calibration_bracket": cal["bracket"]}
+    flag, note = _calibration_t_flag(res, "zenith")
+    assert flag == 2 and "chosen by hand, cause unknown" in note
+
+
+def test_real_overrides_are_well_formed():
+    """fpiinfo._calibration_overrides: dates in order, a known calibration choice, a note, T flag 2 or absent."""
+    from airglow import fpiinfo
+    for instr in fpiinfo._calibration_overrides:
+        entries = fpiinfo.get_calibration_overrides(instr)
+        for first, last, cal, note, flag in entries:
+            assert first <= last and note and flag in (None, 2)
+            assert cal in ("before", "after", "nearest") or (len(cal) == 8 and cal.isdigit())
+        spans = sorted((a, b) for a, b, *_ in entries)
+        assert all(b1 < a2 for (_, b1), (a2, _) in zip(spans, spans[1:])), f"{instr}: overlapping overrides"

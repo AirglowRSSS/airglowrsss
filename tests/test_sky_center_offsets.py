@@ -156,3 +156,11 @@ def test_stretch_nights_counts_results_between_the_laser_nights():
     assert refit.stretch_nights(src, "minime05", br, cache) == 2
     assert refit.stretch_nights(src, "minime05", br, cache) == 2 and Src.calls == 1
     assert refit.stretch_nights(src, "minime05", {"before": "20250120", "after": None}) is None
+
+
+
+def test_side_of():
+    assert sky_center.side_of((100.2, 50.1), (100.0, 50.0), (110.0, 52.0))[0] == "before"
+    assert sky_center.side_of((109.6, 51.9), (100.0, 50.0), (110.0, 52.0))[0] == "after"
+    assert sky_center.side_of((101.0, 50.0), (100.0, 50.0), (102.5, 50.0))[0] == "unclear"   # 1.0 vs 1.5 px
+    assert sky_center.side_of(None, (100.0, 50.0), (110.0, 52.0)) == ("unclear", None, None)

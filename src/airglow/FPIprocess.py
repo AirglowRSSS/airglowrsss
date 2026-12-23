@@ -425,13 +425,15 @@ def _calibration_t_flag(FPI_Results, reference):
     across = FPI_Results.get('calibration_across_break', False)
     cbreak = FPI_Results.get('center_break', False)
     sky_ok = FPI_Results.get('sky_center_status') == 'accepted'
-    differ = (FPI_Results.get('calibration_bracket') or {}).get('verdict') in calibration_history.NEEDS_DECISION
+    differ = calibration_history.bracket_t2(FPI_Results.get('calibration_bracket'))
     flag = calibration_history.t_flag(source, age, across, cbreak, sky_ok, differ)
     if source == 'history':
         note = 'calib %s, %sd%s%s%s' % (FPI_Results.get('calibration_night'), age,
                                        ', across break' if across else '', ', centre break' if cbreak else '',
                                        '' if sky_ok else ', no sky centre') + \
-               (', lasers before/after differ' if differ else '')
+               ((', calibration chosen by hand, cause unknown'
+                 if (FPI_Results.get('calibration_bracket') or {}).get('verdict') == 'override'
+                 else ', lasers before/after differ') if differ else '')
     else:
         note = 'calib default_params'
     return flag, note
