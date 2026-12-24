@@ -170,3 +170,20 @@ def test_side_of():
     assert sky_center.side_of((109.6, 51.9), (100.0, 50.0), (110.0, 52.0))[0] == "after"
     assert sky_center.side_of((101.0, 50.0), (100.0, 50.0), (102.5, 50.0))[0] == "unclear"   # 1.0 vs 1.5 px
     assert sky_center.side_of(None, (100.0, 50.0), (110.0, 52.0)) == ("unclear", None, None)
+
+
+def test_refit_script_overrides_ranges(monkeypatch):
+    """refit_fpi_nights.py --overrides reads every range of fpiinfo._calibration_overrides,
+    including entries with a T flag (5 fields)."""
+    import sys
+    sys.path.insert(0, "scripts")
+    import refit_fpi_nights as rf
+    asked = []
+    monkeypatch.setattr(refit, "source_from_env", lambda env, **k: object())
+    monkeypatch.setattr(refit, "candidate_nights",
+                        lambda src, instr, a, b, which, log=print: asked.append((a, b)) or [])
+    monkeypatch.setattr(refit, "plan", lambda *a, **k: [])
+    monkeypatch.setattr(sys, "argv", ["refit_fpi_nights.py", "-i", "minime10", "--overrides"])
+    assert rf.main() == 0
+    want = [(a.strftime("%Y%m%d"), b.strftime("%Y%m%d")) for a, b, *_ in fpiinfo.get_calibration_overrides("minime10")]
+    assert asked == want and ("20251104", "20251105") in asked        # a T2 entry

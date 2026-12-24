@@ -122,7 +122,7 @@ def main():
     else:
         which = tuple(w.strip() for w in args.which.split(","))
         ranges = ([(a.strftime("%Y%m%d"), b.strftime("%Y%m%d"))
-                   for a, b, _, _ in refit.fpiinfo.get_calibration_overrides(args.instrument)]
+                   for a, b, *_ in refit.fpiinfo.get_calibration_overrides(args.instrument)]
                   if args.overrides else [(args.start, args.end)])
         if not ranges:
             logger.info(f"No calibration overrides for {args.instrument} in fpiinfo._calibration_overrides.")
