@@ -711,3 +711,12 @@ def test_real_overrides_are_well_formed():
             assert cal in ("before", "after", "nearest") or (len(cal) == 8 and cal.isdigit())
         spans = sorted((a, b) for a, b, *_ in entries)
         assert all(b1 < a2 for (_, b1), (a2, _) in zip(spans, spans[1:])), f"{instr}: overlapping overrides"
+
+
+def test_minime10_ccd_failure_flagged_bad():
+    """No fringes 2024-08-02 to 08-15 (CCD failing before the September replacement): winds and temperatures bad."""
+    import datetime
+    from airglow import fpiinfo
+    for d, flags in ((datetime.datetime(2024, 8, 1), [0, 0]), (datetime.datetime(2024, 8, 2), [2, 2]),
+                     (datetime.datetime(2024, 8, 15), [2, 2]), (datetime.datetime(2024, 8, 16), [0, 0])):
+        assert fpiinfo.get_bad_data_flags("minime10", d) == flags

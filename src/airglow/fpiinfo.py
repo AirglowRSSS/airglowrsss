@@ -1385,8 +1385,9 @@ _instruments['minime10'] = {
         'sql_gl_temperatures_id': 132,           # ID for SQL database
         'sql_diagnostics_id'    : 124,           # ID for SQL database
         'many_fringes'          : True,         # indicates whether radial falloff terms should be used
-        'bad_wind_dates'        : [],   # Each entry is a tuple (start_date, stop_date, flag), between which data are bad. flag is a number, indicating the severity.
-        'bad_temperature_dates' : [],   # Each entry is a tuple (start_date, stop_date, flag), between which data are bad. flag is a number, indicating the severity.
+         # 2024-08-02 to 08-15: sky images without fringes (contrast ~1.25, 28-30 images a night), probably the CCD failing before its replacement ~2024-09-04 (check_sky_center_side.py).
+        'bad_wind_dates'        : [(datetime.datetime(2024,8,2), datetime.datetime(2024,8,15,23,59,59), 2)],   # Each entry is a tuple (start_date, stop_date, flag), between which data are bad. flag is a number, indicating the severity.
+        'bad_temperature_dates' : [(datetime.datetime(2024,8,2), datetime.datetime(2024,8,15,23,59,59), 2)],   # Each entry is a tuple (start_date, stop_date, flag), between which data are bad. flag is a number, indicating the severity.
         'send_to_madrigal'      : True, # whether or not we should send this instrument's data to Madrigal
         'skyI_quality_thresh'   : [0.4180, 0.1330], #The brightness [counts/sec] below which we raise the quality flag (for q=1 and q=2, respectively). Red only.
         'skyI_quality_thresh_XR': [0.15, 0.05], # Same, for the XR tag: derived from 2024-26 XR data of minime05/10/11/12 (sigma_T and T scatter double below 0.15; fits fail below 0.05). See PIPELINE_ISSUES.md P2.
