@@ -1967,12 +1967,15 @@ def get_calibration_override(instr_name, date, with_flag=False):
 # unmeasured: its offset is taken as zero, with a warning, and
 # refit_fpi_nights.py --write refuses the night.
 # Measured 2026-12 on 12 laser nights per segment, 2021-01-01 to 2026-12-15
-# (scripts/measure_sky_center_offsets.py --per-segment 12).
+# (scripts/measure_sky_center_offsets.py --per-segment 12), at least 4 nights a
+# line. Two values were set by hand and must be kept when regenerating:
+# minime10 2025-06-19 (one laser night) and minime10 2025-10-27 green (borrowed
+# from 2025-11-06).
 _sky_center_offsets = {
     'minime05': [
         (datetime.datetime(2021, 1, 1), {'red': (+0.20, +0.17)},
          'measured on good laser nights: red 11'),
-        (datetime.datetime(2022, 11, 23), {'red': (+0.18, -0.09)},
+        (datetime.datetime(2022, 11, 23), {'red': (+0.18, -0.09), 'red_circle': (+0.17, -0.08)},
          'measured on good laser nights: red 12'),
     ],
     'minime10': [
@@ -1984,18 +1987,18 @@ _sky_center_offsets = {
          'measured on good laser nights: red 12, green 12'),
         (datetime.datetime(2024, 9, 5), {'red': (-0.18, +0.02), 'red_circle': (-0.15, +0.02), 'green': (-0.37, +0.02), 'green_circle': (-0.05, +0.17)},
          'measured on good laser nights: red 12, green 12'),
-        (datetime.datetime(2025, 6, 13), {},
-         'not measured; no red (6 nights); no green (6 nights)'),
-        (datetime.datetime(2025, 6, 19), {},
-         'not measured; no red (1 night); no green (1 night)'),
-        (datetime.datetime(2025, 6, 21), {},
-         'not measured; no red (4 nights); no green (4 nights)'),
+        (datetime.datetime(2025, 6, 13), {'red': (-0.09, +0.08), 'red_circle': (-0.17, -0.08), 'green': (-0.31, +0.16), 'green_circle': (+0.01, +0.08)},
+         'measured on good laser nights: red 6, green 6'),
+        (datetime.datetime(2025, 6, 19), {'red': (-0.41, +0.06), 'green': (-0.47, +0.15)},
+         'one good laser night (20250620), taken by hand: the only no-laser night here is 20250619'),
+        (datetime.datetime(2025, 6, 21), {'red': (-0.21, +0.08), 'green': (-0.39, +0.17), 'green_circle': (-0.11, +0.15)},
+         'measured on good laser nights: red 4, green 4'),
         (datetime.datetime(2025, 6, 26), {'red': (-0.12, +0.02), 'red_circle': (-0.13, -0.03), 'green': (-0.36, +0.09), 'green_circle': (-0.01, +0.08)},
          'measured on good laser nights: red 12, green 12'),
         (datetime.datetime(2025, 8, 4), {'red': (-0.09, +0.07), 'red_circle': (-0.12, -0.02), 'green': (-0.40, +0.03)},
          'measured on good laser nights: red 12, green 12'),
-        (datetime.datetime(2025, 10, 27), {},
-         'not measured; no red (5 nights); no green (4 nights, spread 0.31 px)'),
+        (datetime.datetime(2025, 10, 27), {'red': (-0.30, -0.12), 'red_circle': (-0.26, -0.17), 'green': (-0.47, +0.01)},
+         'measured on good laser nights: red 5; green (spread 0.31 px) borrowed by hand from the 2025-11-06 segment'),
         (datetime.datetime(2025, 11, 6), {'red': (-0.20, +0.08), 'red_circle': (-0.11, +0.01), 'green': (-0.47, +0.01), 'green_circle': (+0.01, +0.14)},
          'measured on good laser nights: red 12, green 12'),
     ],
@@ -2004,10 +2007,10 @@ _sky_center_offsets = {
          'measured on good laser nights: red 12'),
         (datetime.datetime(2021, 3, 2), {'red': (+0.00, -0.01), 'red_circle': (+0.03, -0.02)},
          'measured on good laser nights: red 9'),
-        (datetime.datetime(2021, 3, 24), {'red': (-0.13, +0.04)},
+        (datetime.datetime(2021, 3, 24), {'red': (-0.13, +0.04), 'red_circle': (-0.07, -0.04)},
          'measured on good laser nights: red 8'),
-        (datetime.datetime(2021, 5, 12), {'red': (-0.08, -0.12)},
-         'measured on good laser nights: red 10; no green (4 nights)'),
+        (datetime.datetime(2021, 5, 12), {'red': (-0.08, -0.12), 'red_circle': (-0.05, -0.10), 'green': (+0.07, +0.11)},
+         'measured on good laser nights: red 10, green 4'),
         (datetime.datetime(2021, 6, 29), {},
          'not measured; no red (3 nights); no green (3 nights)'),
         (datetime.datetime(2021, 8, 13), {'red': (-0.02, -0.02), 'red_circle': (-0.02, -0.01), 'green': (-0.06, -0.13), 'green_circle': (-0.06, -0.08)},
@@ -2018,13 +2021,14 @@ _sky_center_offsets = {
     'minime12': [
         (datetime.datetime(2021, 4, 29), {},
          'not measured; no red (0 nights, laser control 17.03 px)'),
-        (datetime.datetime(2021, 8, 16), {'red': (-0.00, +0.10), 'green': (-0.14, +0.08), 'green_circle': (-0.07, +0.08)},
+        (datetime.datetime(2021, 8, 16), {'red': (-0.00, +0.10), 'red_circle': (+0.05, +0.09), 'green': (-0.14, +0.08), 'green_circle': (-0.07, +0.08)},
          'measured on good laser nights: red 10, green 10'),
         (datetime.datetime(2023, 6, 15), {'red': (+0.03, -0.17), 'red_circle': (+0.06, -0.12), 'green': (-0.06, -0.14), 'green_circle': (-0.07, -0.09)},
          'measured on good laser nights: red 12, green 12'),
         (datetime.datetime(2025, 11, 20), {'red': (-0.01, -0.13), 'red_circle': (+0.02, -0.09), 'green': (-0.14, -0.12), 'green_circle': (-0.08, -0.10)},
          'measured on good laser nights: red 12, green 12'),
     ],
+
 }
 
 

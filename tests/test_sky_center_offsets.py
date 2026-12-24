@@ -94,13 +94,19 @@ def test_night_offsets(monkeypatch):
 
 
 def test_measured_offsets_cover_the_rollout_nights():
-    """The table in fpiinfo: the December 2025 minime10 nights are measured; the short
-    2025-10-27 segment is not, and does not take the 2025-08-04 offsets."""
+    """The table in fpiinfo: the December 2025 minime10 nights are measured, and so
+    are the no-laser nights of the short 2025 minime10 segments (June; 2025-10-27,
+    with its own red offset, not 2025-08-04's, and green borrowed from 2025-11-06)."""
     get = fpiinfo.get_sky_center_offset
     for line in ("red", "green"):
         assert get("minime10", line, datetime.datetime(2025, 12, 8))[1]
         assert get("minime12", line, datetime.datetime(2025, 12, 28))[1]
-        assert not get("minime10", line, datetime.datetime(2025, 10, 30))[1]
+        for d in (19, 25):
+            assert get("minime10", line, datetime.datetime(2025, 6, d))[1]
+        assert get("minime10", line, datetime.datetime(2025, 10, 30))[1]
+    assert get("minime10", "red", datetime.datetime(2025, 10, 30))[0] == (-0.30, -0.12)
+    assert get("minime10", "green", datetime.datetime(2025, 10, 30))[0] == \
+        get("minime10", "green", datetime.datetime(2025, 11, 10))[0]
     assert get("minime05", "red", datetime.datetime(2025, 12, 31))[1]
 
 

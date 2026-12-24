@@ -29,7 +29,7 @@ import datetime
 import numpy as np
 
 LINES = ("red", "green")
-MIN_NIGHTS = 8               # per segment and line, for an entry
+MIN_NIGHTS = 4               # per segment and line, for an entry (8 until Dec 2026: short minime10 2025 segments with 4-6 consistent nights)
 MAX_CONTROL_PX = 0.1         # stacked-laser centre vs stored laser centre
 MAX_SPREAD_PX = 0.25         # contrast offset: night-to-night spread (1.4826 MAD, per axis, combined)
 MAX_CIRCLE_SPREAD_PX = 0.15  # the same for the FindCenter offset (logged only)
