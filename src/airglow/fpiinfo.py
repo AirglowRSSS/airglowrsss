@@ -1909,6 +1909,13 @@ _calibration_overrides = {
     'minime10': [
         ('20240720', '20240815', 'before',
          'CCD replaced ~2024-09-04; before that the laser was unusable but the instrument unchanged'),
+        ('20250619', '20250619', 'after',
+         'sky centre 0.6 px from the 20250620 laser centre, 10.5 px from 20250618 (check_sky_center_side.py)'),
+        ('20250625', '20250625', 'before',
+         'sky centre 0.9 px from the 20250624 laser centre, 5.1 px from 20250626 (check_sky_center_side.py)'),
+        ('20251104', '20251105', 'nearest',
+         'sky centre between the 20251103 and 20251106 laser centres (1.3-1.8 px from each): '
+         'instrument settling after the Oct 27 work', 2),
         ('20251115', '20260403', 'before',
          'laser died Nov 2025, new laser installed Apr 2026; instrument otherwise unchanged'),
     ],
