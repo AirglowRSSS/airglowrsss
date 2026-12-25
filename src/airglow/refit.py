@@ -373,3 +373,26 @@ def matched_T(old, new):
     a, b = np.array(pairs).T
     return (np.asarray(new["sky_times"])[b], np.asarray(old["T"], float)[a], np.asarray(new["T"], float)[b],
             np.asarray(old["sigma_T"], float)[a], np.asarray(new["sigma_T"], float)[b])
+
+
+def compare_results(old, new):
+    """Summary of a rewritten night, one tag: the T and LOS-wind differences
+    (new - old) on the sky images both fits used, and the flag counts."""
+    t, To, Tn, so, sn = matched_T(old, new)
+    dT = Tn - To
+    dT = dT[np.isfinite(dT)]
+    out = {"n": int(len(dT)),
+           "dT median": round(float(np.median(dT)), 1) if len(dT) else None,
+           "mean |dT|": round(float(np.mean(np.abs(dT))), 1) if len(dT) else None,
+           "p90 |dT|": round(float(np.percentile(np.abs(dT), 90)), 1) if len(dT) else None,
+           "old T012": _flag_counts(old, "temp"), "new T012": _flag_counts(new, "temp"),
+           "old W012": _flag_counts(old, "wind"), "new W012": _flag_counts(new, "wind")}
+    if "LOSwind" in old and "LOSwind" in new:
+        idx = {os.path.basename(f): i for i, f in enumerate(old["sky_fns"])}
+        pairs = [(idx[os.path.basename(f)], j) for j, f in enumerate(new["sky_fns"]) if os.path.basename(f) in idx]
+        if pairs:
+            a, b = np.array(pairs).T
+            dw = np.asarray(new["LOSwind"], float)[b] - np.asarray(old["LOSwind"], float)[a]
+            dw = dw[np.isfinite(dw)]
+            out["median |dLOS| m/s"] = round(float(np.median(np.abs(dw))), 1) if len(dw) else None
+    return out

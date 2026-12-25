@@ -187,3 +187,37 @@ def test_refit_script_overrides_ranges(monkeypatch):
     assert rf.main() == 0
     want = [(a.strftime("%Y%m%d"), b.strftime("%Y%m%d")) for a, b, *_ in fpiinfo.get_calibration_overrides("minime10")]
     assert asked == want and ("20251104", "20251105") in asked        # a T2 entry
+
+
+def test_compare_results_matches_images():
+    old = {"sky_fns": ["/a/s1.img", "/a/s2.img", "/a/s3.img"], "sky_times": [1, 2, 3],
+           "T": [800.0, 900.0, 1000.0], "sigma_T": [10, 10, 10], "LOSwind": [5.0, 0.0, -5.0],
+           "temp_quality_flag": [0, 1, 1], "wind_quality_flag": [0, 0, 2]}
+    new = {"sky_fns": ["/b/s2.img", "/b/s3.img", "/b/s4.img"], "sky_times": [2, 3, 4],
+           "T": [910.0, 980.0, 700.0], "sigma_T": [9, 9, 9], "LOSwind": [2.0, -9.0, 0.0],
+           "temp_quality_flag": [1, 1, 2], "wind_quality_flag": [0, 1, 1]}
+    out = refit.compare_results(old, new)
+    assert out["n"] == 2 and out["dT median"] == -5.0 and out["mean |dT|"] == 15.0
+    assert out["median |dLOS| m/s"] == 3.0
+    assert out["old T012"] == [1, 2, 0] and out["new T012"] == [0, 2, 1] and out["new W012"] == [1, 2, 0]
+
+
+def test_compare_written_nights_skips_nights_without_backup(tmp_path):
+    import sys
+    sys.path.insert(0, "scripts")
+    import compare_written_nights as cw
+    r = {"sky_fns": ["s1.img"], "sky_times": [1], "T": [800.0], "sigma_T": [5.0], "reference": "zenith",
+         "temp_quality_flag": [0], "wind_quality_flag": [0]}
+    np.savez(tmp_path / "r.npz", FPI_Results=np.array(r, dtype=object))
+    class Src:
+        results_path = "results"
+        def list(self, prefix):
+            return ["results/2025/minime12_blo_20250801_xr.npz", "results/2025/minime12_blo_20250802_xr.npz"]
+        def download(self, key, path, missing_ok=False):
+            if key.startswith("results_previous/v1/") and "20250802" in key:
+                return None                                    # never rewritten
+            import shutil
+            shutil.copy(tmp_path / "r.npz", path)
+            return path
+    rows = cw.compare(Src(), "minime12", "20250801", "20250831", "1", str(tmp_path))
+    assert [r["date"] for r in rows] == ["20250801"] and rows[0]["dT median"] == 0.0
