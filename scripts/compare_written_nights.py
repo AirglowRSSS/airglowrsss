@@ -76,7 +76,7 @@ def main():
         print(df.to_string(index=False))
         for line, g in df.groupby(df.file.str.extract(r"_(x?[rg])$", expand=False).fillna("?")):
             v = g["dT median"].dropna()
-            print(f"\\n{line}: {len(g)} nights; median of nightly dT medians {v.median():+.1f} K, "
+            print(f"\n{line}: {len(g)} nights; median of nightly dT medians {v.median():+.1f} K, "
                   f"range {v.min():+.1f} to {v.max():+.1f} K")
     if args.csv:
         df.to_csv(os.path.expanduser(args.csv), index=False)
