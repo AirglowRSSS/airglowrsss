@@ -150,17 +150,27 @@ def test_bracket_stretches_group_nights(monkeypatch):
     assert "decide: 6 night(s), before 20250120 / after 20250205: b0" in lines[1]
 
 
-def test_stretch_nights_counts_results_between_the_laser_nights():
+def test_stretch_nights_counts_results_between_the_laser_nights(monkeypatch):
+    """Nights without a usable laser: no record, or a record whose laser was unusable;
+    a night that kept its own (flagged) laser does not count."""
+    from airglow import calibration_history as ch
     class Src:
-        results_path = "results"
+        results_path, client, bucket = "results", None, "b"
         calls = 0
         def list(self, prefix):
             Src.calls += 1
-            return [f"results/2025/minime05_uao_{d}_xr.npz" for d in ("20250120", "20250122", "20250123", "20250205")]
+            return [f"results/2025/minime05_uao_{d}_xr.npz"
+                    for d in ("20250120", "20250122", "20250123", "20250124", "20250125", "20250205")]
+    recs = {"20250123": {"gate": {"passed": False, "reasons": ["few_laser_images"]}},   # unusable: counts
+            "20250124": {"gate": {"passed": False, "reasons": ["chi2"]}}}                # flagged, kept: not
+    monkeypatch.setattr(ch, "list_dates", lambda c, b, i, years: {d: d for d in recs})
+    monkeypatch.setattr(ch, "get_record", lambda c, b, key: recs[key])
+    assert ch.laser_verdict(recs["20250123"]["gate"])[0] == "refit"
+    assert ch.laser_verdict(recs["20250124"]["gate"])[0] == "flag"
     src, cache = Src(), {}
     br = {"before": "20250120", "after": "20250205", "verdict": "differ"}
-    assert refit.stretch_nights(src, "minime05", br, cache) == 2
-    assert refit.stretch_nights(src, "minime05", br, cache) == 2 and Src.calls == 1
+    assert refit.stretch_nights(src, "minime05", br, cache) == 3            # 22, 23, 25
+    assert refit.stretch_nights(src, "minime05", br, cache) == 3 and Src.calls == 1
     assert refit.stretch_nights(src, "minime05", {"before": "20250120", "after": None}) is None
 
 

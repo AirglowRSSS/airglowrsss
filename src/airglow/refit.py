@@ -136,15 +136,24 @@ def sky_offsets_missing(instrument, date):
 
 
 def stretch_nights(source, instrument, br, cache=None):
-    """Nights with archived results strictly between a bracket's laser nights
-    (the outage's length), or None without both."""
+    """Nights without a usable laser strictly between a bracket's laser nights
+    (the outage's length; as check_calibration_brackets.py counts them: archived
+    results and no calibration record, or one whose laser was unusable), or
+    None without both. Nights that kept their own (flagged) laser do not count."""
     if not br or not br.get("before") or not br.get("after"):
         return None
     key = (br["before"], br["after"])
     if cache is not None and key in cache:
         return cache[key]
-    n = sum(1 for d in result_nights(source, instrument, br["before"], br["after"])
-            if br["before"] < d < br["after"])
+    between = [d for d in result_nights(source, instrument, br["before"], br["after"])
+               if br["before"] < d < br["after"]]
+    keys = calibration_history.list_dates(source.client, source.bucket, instrument,
+                                          range(int(br["before"][:4]), int(br["after"][:4]) + 1)) if between else {}
+    n = 0
+    for d in between:
+        rec = calibration_history.get_record(source.client, source.bucket, keys[d]) if d in keys else None
+        if rec is None or calibration_history.laser_verdict(rec.get("gate"))[0] == "refit":
+            n += 1
     if cache is not None:
         cache[key] = n
     return n

@@ -620,6 +620,43 @@ def find_calibration(s3_client, bucket, instrument, site, date, search="backward
                 cache[d] = get_record(s3_client, bucket, keys[d])
         return [cache[d] for d in ds if cache[d]]
 
+    breaks = manual_breaks(instrument)
+
+    def load_side(ds, forward):
+        """Fetch outward until the side holds BRACKET_WINDOW passed records of
+        the segment, or reaches its end (forward past an automatic break: up
+        to the first passed record after it, for 'new_segment')."""
+        passed, past_break = 0, False
+        for k in range(0, len(ds), 20):
+            for r in fetch(ds[k:k + 20]):
+                if r.get("site") != site:
+                    continue
+                if _break_between(breaks, *((date, r["date"]) if forward else (r["date"], date))):
+                    return
+                if past_break:
+                    if _passed(r):
+                        return
+                    continue
+                passed += _passed(r)
+                if r.get("break"):
+                    if forward and not r.get("manual_break"):
+                        if _passed(r):
+                            return
+                        past_break = True
+                        continue
+                    return
+                if passed >= BRACKET_WINDOW:
+                    return
+
+    def with_bracket(cal):
+        # The bracket judges the normal scatter from BRACKET_WINDOW passed
+        # records on each side: load them, not just the batch the choice needed.
+        if cal is not None and "bracket" in cal:
+            load_side(before, False)
+            load_side(after, True)
+            cal["bracket"] = bracket([r for r in cache.values() if r], site, date, instrument)
+        return cal
+
     n = 20
     while True:
         recs = fetch(before[:n]) + fetch(after[:n])
@@ -630,7 +667,7 @@ def find_calibration(s3_client, bucket, instrument, site, date, search="backward
         if cal is not None and (not cal["across_break"] or exhausted):
             if (search != "nearest" or exhausted or not after       # nothing later can be nearer
                     or cal["age_days"] <= _days(after[min(n, len(after)) - 1], date)):
-                return cal
+                return with_bracket(cal)
         if exhausted:
-            return cal
+            return with_bracket(cal)
         n *= 2

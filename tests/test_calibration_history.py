@@ -720,3 +720,18 @@ def test_minime10_ccd_failure_flagged_bad():
     for d, flags in ((datetime.datetime(2024, 8, 1), [0, 0]), (datetime.datetime(2024, 8, 2), [2, 2]),
                      (datetime.datetime(2024, 8, 15), [2, 2]), (datetime.datetime(2024, 8, 16), [0, 0])):
         assert fpiinfo.get_bad_data_flags("minime10", d) == flags
+
+
+def test_find_calibration_bracket_sees_past_failed_laser_nights():
+    """The bracket's scatter comes from BRACKET_WINDOW passed nights on each side,
+    even when the nearest 20 records failed the gate (it was 'one_sided' before)."""
+    failing = [make_rec(d, n_laser=2) for d in dates(22, "20250210")]
+    recs = list(build(stable(40, "20250101") + failing + stable(30, "20250304")).values())
+    assert all(ch.laser_verdict(r["gate"])[0] == "refit" for r in recs if r["date"] in dates(22, "20250210"))
+    s3 = FakeS3()
+    for r in recs:
+        ch.put_record(s3, "b", r)
+    cal = ch.find_calibration(s3, "b", "minime05", "uao", "20250301", search="nearest")
+    full = ch.bracket(recs, "uao", "20250301", "minime05")
+    assert cal["bracket"]["before"] == "20250209" and cal["bracket"]["verdict"] == full["verdict"] == "consistent"
+    assert cal["bracket"]["scores"] == full["scores"]
