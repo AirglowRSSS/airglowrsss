@@ -198,3 +198,26 @@ def test_contact_sheet_runs_without_widgets(tmp_path, monkeypatch):
     titles = [a.get_title() for a in fig.axes if a.get_title()]
     assert len(titles) == 5 and "not in fit" in titles[-1] and "T 900" in titles[0]
     assert rr.render_png(fig, dpi=30, fmt="jpeg")[:2] == b"\xff\xd8"
+
+
+def test_blank_laser_images_have_no_rings_and_no_centre(monkeypatch):
+    from airglow import FPI
+
+    class Img(np.ndarray):
+        pass
+
+    def read(path):
+        rng = np.random.default_rng(1)
+        a = rng.normal(300, 3, (80, 80))
+        if path == "rings":
+            y, x = np.mgrid[:80, :80]
+            a += 250 * (np.cos(np.hypot(x - 40, y - 40) / 3) > 0.9)
+        a = a.view(Img)
+        a.info = {"LocalTime": datetime.datetime(2024, 9, 1, 21)}
+        return a
+
+    monkeypatch.setattr(FPI, "ReadIMG", read)
+    monkeypatch.setattr(FPI, "FindCenter", lambda a: (40.0, 40.0))
+    t = rr.image_table(["rings", "blank"], laser=True)
+    assert list(t.rings) == [True, False]
+    assert t.cx[0] == 40.0 and np.isnan(t.cx[1])

@@ -23,6 +23,7 @@ not rewritten has no backup: its current file is its only (v1) version.
 import datetime
 import os
 import shutil
+import warnings
 
 import numpy as np
 
@@ -453,10 +454,15 @@ def raw_night(source, instrument, date, cache_dir, kinds=("laser", "red", "green
     return out
 
 
+RING_CONTRAST_MIN = 60.0     # counts of the 99.9th percentile above the median: laser rings present
+
+
 def image_table(fns, laser=False):
     """One row per image: time, exposure, az/ze, CCD temperature, the 99.9th
-    percentile and median counts, and for laser images the ring centre
-    (FPI.FindCenter, as the laser fit uses)."""
+    percentile and median counts, and for laser images the contrast (99.9th
+    percentile - median), whether rings are present (contrast >=
+    RING_CONTRAST_MIN) and the ring centre (FPI.FindCenter, as the laser fit
+    uses; NaN without rings)."""
     import pandas as pd
     from airglow import FPI
     rows = []
@@ -469,10 +475,18 @@ def image_table(fns, laser=False):
                "ccd_temp": info.get("CCDTemperature"), "p999": float(np.percentile(a, 99.9)),
                "median": float(np.median(a))}
         if laser:
-            try:
-                cx, cy = FPI.FindCenter(a)
-            except Exception:
-                cx, cy = np.nan, np.nan
+            # a blank laser image (no laser light: laser off, failed or blocked) has a peak barely above its median;
+            # good images are ~200 counts above. FindCenter on a blank image returns noise, so it is not run.
+            row["contrast"] = row["p999"] - row["median"]
+            row["rings"] = bool(row["contrast"] >= RING_CONTRAST_MIN)
+            cx = cy = np.nan
+            if row["rings"]:
+                try:
+                    with warnings.catch_warnings(), np.errstate(all="ignore"):
+                        warnings.simplefilter("ignore")
+                        cx, cy = FPI.FindCenter(a)
+                except Exception:
+                    pass
             row.update(cx=float(cx), cy=float(cy))
         rows.append(row)
     return pd.DataFrame(rows)
@@ -559,7 +573,8 @@ def draw_image(table, i, kind, pair=None):
         ax.imshow(a, origin="lower", cmap="gray", **_stretch(a))
         if np.isfinite(r.get("cx", np.nan)):
             ax.plot(r.cx, r.cy, "+", color="C1", ms=14, mew=1.5)
-        ax.set_title(_image_title(r, i, len(table)), fontsize=9)
+        ax.set_title(_image_title(r, i, len(table)) + ("" if r.get("rings", True) else "\nNO LASER RINGS (contrast "
+                     f"{r.contrast:.0f} counts)"), fontsize=9, color="k" if r.get("rings", True) else "C3")
         ax.set_xticks([])
         ax.set_yticks([])
         stored = {lab: _laser_series(res, list(table.file)) for lab, res in (("v1", old), ("current", new))}
@@ -674,7 +689,9 @@ def contact_sheet(table, kind, pair=None, ncols=8, step=1):
         a = np.asarray(FPI.ReadIMG(r.path), float)
         ax.imshow(a[::2, ::2], origin="lower", cmap="gray", **_stretch(a))
         text = f"{i} {r.time:%H:%M} pk {r.p999:.0f}"
-        if kind == "laser" and np.isfinite(r.get("cx", np.nan)):
+        if kind == "laser" and not r.get("rings", True):
+            text += "\nNO RINGS"
+        elif kind == "laser" and np.isfinite(r.get("cx", np.nan)):
             ax.plot(r.cx / 2, r.cy / 2, "+", color="C1", ms=8)
             text += f"\nd {r.cx - mx:+.2f}, {r.cy - my:+.2f}"
         elif kind != "laser":
