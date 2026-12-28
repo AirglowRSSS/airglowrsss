@@ -119,13 +119,13 @@ def load_pair(source, instrument, date, line, cache_dir, version="1"):
     backups are cached."""
     key = key_for(night_keys(source, instrument, date), line)
     if key is None:
-        return {"key": None, "old": None, "new": None, "rewritten": False}
+        return {"key": None, "old": None, "new": None, "rewritten": False, "instrument": instrument, "date": date}
     name = os.path.basename(key)
     new = refit.load_results(_fetch(source, key, os.path.join(cache_dir, "current", name), cache=False))
     back = processing_version.backup_key(key, source.results_path, version)
     p = _fetch(source, back, os.path.join(cache_dir, f"v{version}", name), missing_ok=True)
     old = refit.load_results(p) if p else None
-    return {"key": key, "old": old, "new": new, "rewritten": old is not None}
+    return {"key": key, "old": old, "new": new, "rewritten": old is not None, "instrument": instrument, "date": date}
 
 
 def png_names(npz_key, line):
@@ -196,6 +196,34 @@ def _robust_lim(values, pad=0.15, lo=1, hi=99, min_span=0.0):
     return a - pad * d, b + pad * d
 
 
+def _bulk_ylim(ax, values, lo=10, hi=90, pad=0.6, min_span=10.0, zero=True):
+    """Set ax's y limits to the bulk of values (lo-hi percentiles, padded;
+    zero included) so that a few outliers do not flatten the rest. Returns
+    the limits or None."""
+    lim = _robust_lim(values, pad=pad, lo=lo, hi=hi, min_span=min_span)
+    if not lim:
+        return None
+    if zero:
+        span = lim[1] - lim[0]
+        lim = (min(lim[0], -0.1 * span), max(lim[1], 0.1 * span))
+    ax.set_ylim(*lim)
+    return lim
+
+
+def _edge_marks(ax, times, values, lim, color="0.3"):
+    """Triangles on the axis edge at the times of values beyond lim; their number."""
+    if not lim:
+        return 0
+    v = np.asarray(values, float)
+    t = np.array(list(times), dtype=object)
+    n = 0
+    for edge, beyond, marker in ((lim[1], v > lim[1], "^"), (lim[0], v < lim[0], "v")):
+        if beyond.any():
+            n += int(beyond.sum())
+            ax.plot(list(t[beyond]), np.full(beyond.sum(), edge), marker, ms=6, color=color, clip_on=False, ls="none")
+    return n
+
+
 def _plot_samples(ax, s, value, sigma, flag, errorbars=True):
     for d in sorted(set(s["direction"]), key=lambda d: list(DIRECTION_COLORS).index(d) if d in DIRECTION_COLORS else 99):
         c = DIRECTION_COLORS.get(d, "C4")
@@ -248,6 +276,15 @@ def plot_night(old, new, title="", errorbars=True):
             ax.grid(alpha=0.3)
     for row, (value, _, flag, _) in enumerate(rows):
         good = [x[value][x[flag] < 2] for x in (so, sn) if x is not None]
+        if value == "wind":        # winds: the bulk, outliers as triangles at the edge
+            lim = _bulk_ylim(axes[row, 0], good, lo=5, hi=95, pad=0.4, min_span=50.0)
+            for col, x in enumerate((so, sn)):
+                if x is not None:
+                    n = _edge_marks(axes[row, col], x["time"], x[value], lim)
+                    if n:
+                        axes[row, col].text(0.01, 0.97, f"{n} beyond the axis (triangles)", transform=axes[row, col].transAxes,
+                                            fontsize=8, va="top", color="0.3")
+            continue
         lim = _robust_lim(good)
         if lim:
             axes[row, 0].set_ylim(*lim)
@@ -289,17 +326,8 @@ def plot_night_diff(old, new, title=""):
         ax.set_ylabel(ylabel)
         ax.grid(alpha=0.3)
         # scale to the bulk (10-90%, flag < 2, zero included), not to outliers; points beyond: triangles at the edge
-        lim = _robust_lim([d["x"][d["f"] < 2]] if (d["f"] < 2).any() else [d["x"]], pad=0.6, lo=10, hi=90,
-                          min_span=10.0)
-        n_out = 0
-        if lim:
-            lim = (min(lim[0], -0.1 * (lim[1] - lim[0])), max(lim[1], 0.1 * (lim[1] - lim[0])))
-            ax.set_ylim(*lim)
-            for edge, beyond, marker in ((lim[1], d["x"] > lim[1], "^"), (lim[0], d["x"] < lim[0], "v")):
-                if beyond.any():
-                    n_out += int(beyond.sum())
-                    ax.plot(list(d["time"][beyond]), np.full(beyond.sum(), edge), marker, ms=6, color="0.3",
-                            clip_on=False, ls="none")
+        lim = _bulk_ylim(ax, [d["x"][d["f"] < 2]] if (d["f"] < 2).any() else [d["x"]])
+        n_out = _edge_marks(ax, d["time"], d["x"], lim)
         ax.ticklabel_format(axis="y", useOffset=False)
         good = d["x"][(d["f"] < 2) & np.isfinite(d["x"])]
         if len(good):
@@ -455,6 +483,7 @@ def raw_night(source, instrument, date, cache_dir, kinds=("laser", "red", "green
 
 
 RING_CONTRAST_MIN = 60.0     # counts of the 99.9th percentile above the median: laser rings present
+FPI_LAS_I_THRESH = 13.0      # FPI.ParameterFit's LAS_I_THRESH: laser images with p95 - p5 below it are ignored
 
 
 def image_table(fns, laser=False):
@@ -478,6 +507,9 @@ def image_table(fns, laser=False):
             # a blank laser image (no laser light: laser off, failed or blocked) has a peak barely above its median;
             # good images are ~200 counts above. FindCenter on a blank image returns noise, so it is not run.
             row["contrast"] = row["p999"] - row["median"]
+            # FPI.ParameterFit ignores a laser image with p95 - p5 below LAS_I_THRESH (13 counts)
+            row["fpi_I"] = float(np.percentile(a, 95) - np.percentile(a, 5))
+            row["fpi_uses"] = bool(row["fpi_I"] >= FPI_LAS_I_THRESH)
             row["rings"] = bool(row["contrast"] >= RING_CONTRAST_MIN)
             cx = cy = np.nan
             if row["rings"]:
@@ -536,6 +568,63 @@ def _laser_series(res, files):
     return out
 
 
+def center_function(res, instrument=None, date=None):
+    """(f, source): f(local time) -> (cx, cy), the ring centre the fit used
+    at that time, rebuilt as FPI.ParameterFit chooses it:
+    - laser reference: the polynomial in time through the night's laser
+      centres (degree len // 10, at most 10; laser_times, center_pixel);
+    - zenith reference with a sky-fringe centre trend (v2): the trend
+      interpolated at the time (held at its ends);
+    - otherwise the single centre_used (v2), or for v1 without a laser the
+      instrument's default centre in fpiinfo (as it is now; v1 used the
+      fpiinfo of its day, which may have differed).
+    (None, None) when it cannot be rebuilt."""
+    if res is None:
+        return None, None
+    cp = res.get("center_pixel")
+    cp = np.asarray([] if cp is None else cp, float)
+    lt = res.get("laser_times")
+    lt = _naive([] if lt is None else list(lt))
+    if res.get("reference") == "laser" and cp.ndim == 2 and len(cp) and len(lt) == len(cp):
+        dt = np.array([(t - lt[0]).total_seconds() % 86400 for t in lt])
+        deg = int(min(10, len(dt) // 10))
+        if len(dt) == 1:
+            return (lambda t: (float(cp[0, 0]), float(cp[0, 1]))), "laser centre (one image)"
+        fx, fy = np.poly1d(np.polyfit(dt, cp[:, 0], deg)), np.poly1d(np.polyfit(dt, cp[:, 1], deg))
+        sec = lambda t: (_naive([t])[0] - lt[0]).total_seconds() % 86400
+        return (lambda t: (float(fx(sec(t))), float(fy(sec(t))))), f"laser centres, polynomial degree {deg}"
+    trend = res.get("center_trend")
+    if trend and trend.get("t"):
+        t0 = datetime.datetime.strptime(trend["t0"], "%Y-%m-%d %H:%M:%S")
+        tt, xs, ys = (np.asarray(trend[k], float) for k in ("t", "x", "y"))
+        sec = lambda t: (_naive([t])[0] - t0).total_seconds()
+        return (lambda t: (float(np.interp(sec(t), tt, xs)), float(np.interp(sec(t), tt, ys)))), "sky-fringe centre trend"
+    if res.get("center_used") is not None:
+        c = tuple(float(v) for v in res["center_used"])
+        return (lambda t: c), f"single centre ({res.get('center_source')})"
+    if instrument and date:
+        try:
+            info = fpiinfo.get_instr_info(instrument, datetime.datetime.strptime(date, "%Y%m%d"))
+            c = tuple(float(v) for v in info["default_params"]["center"])
+            return (lambda t: c), "fpiinfo default centre (as now)"
+        except Exception:
+            pass
+    return None, None
+
+
+def fit_centers(res, instrument=None, date=None):
+    """({sky image basename: (cx, cy)}, source): the centre each sky image
+    was fitted with (center_function at its time); ({}, None) if unknown."""
+    f, source = center_function(res, instrument, date)
+    if f is None or not len(res.get("sky_fns", []) or []):
+        return {}, None
+    times = _naive(res.get("sky_times", []))
+    names = [os.path.basename(x) for x in res["sky_fns"]]
+    if len(times) != len(names):
+        return {}, None
+    return {n: f(t) for n, t in zip(names, times)}, source
+
+
 LASER_PANELS = (("cx", "centre x [px]"), ("cy", "centre y [px]"), ("dt_nm", "gap t - median [nm]"),
                 ("alpha", "alpha"), ("I", "fringe I / bkg B"), ("R", "reflectivity R"),
                 ("chi2", "fit chi2"), ("p999", "peak counts / CCD T"))
@@ -544,6 +633,24 @@ LASER_PANELS = (("cx", "centre x [px]"), ("cy", "centre y [px]"), ("dt_nm", "gap
 def _image_title(r, i, n):
     return (f"{r.file}  [{i + 1}/{n}]\n{r.time:%Y-%m-%d %H:%M:%S}  exp {_fmt(r.exposure, '{:g}')} s  "
             f"az {_fmt(r.az, '{:.1f}')} ze {_fmt(r.ze, '{:.1f}')}  CCD {_fmt(r.ccd_temp)} C")
+
+
+def _mark_centers(ax, pair, t, scale=1.0, legend=True, ms=16):
+    """'+' at the ring centre each version's fit used at time t (v1 grey,
+    current red); returns [(label, (cx, cy), source)]."""
+    out = []
+    pair = pair or {}
+    for lab, res, color in (("v1", pair.get("old"), "0.6"), ("current", pair.get("new"), "C3")):
+        f, source = center_function(res, pair.get("instrument"), pair.get("date"))
+        if f is None:
+            continue
+        cx, cy = f(t)
+        ax.plot(cx / scale, cy / scale, "+", color=color, ms=ms, mew=1.4,
+                label=f"fit centre {lab}: ({cx:.1f}, {cy:.1f}), {source}")
+        out.append((lab, (cx, cy), source))
+    if legend and out:
+        ax.legend(fontsize=7, loc="lower left", framealpha=0.8)
+    return out
 
 
 def draw_image(table, i, kind, pair=None):
@@ -572,9 +679,14 @@ def draw_image(table, i, kind, pair=None):
         ax = fig.add_subplot(gs[:, 0])
         ax.imshow(a, origin="lower", cmap="gray", **_stretch(a))
         if np.isfinite(r.get("cx", np.nan)):
-            ax.plot(r.cx, r.cy, "+", color="C1", ms=14, mew=1.5)
-        ax.set_title(_image_title(r, i, len(table)) + ("" if r.get("rings", True) else "\nNO LASER RINGS (contrast "
-                     f"{r.contrast:.0f} counts)"), fontsize=9, color="k" if r.get("rings", True) else "C3")
+            ax.plot(r.cx, r.cy, "o", mfc="none", color="C1", ms=10, mew=1.2,
+                    label=f"measured on this image: ({r.cx:.1f}, {r.cy:.1f})")
+        _mark_centers(ax, pair, r.time)
+        if not ax.get_legend() and ax.get_legend_handles_labels()[0]:
+            ax.legend(fontsize=7, loc="lower left", framealpha=0.8)
+        ax.set_title(_image_title(r, i, len(table)) + ("" if r.get("rings", True) else "\nNO LASER LIGHT (contrast "
+                     f"{r.contrast:.0f} counts; faint rings, if any, are sky emission)"), fontsize=9,
+                     color="k" if r.get("rings", True) else "C3")
         ax.set_xticks([])
         ax.set_yticks([])
         stored = {lab: _laser_series(res, list(table.file)) for lab, res in (("v1", old), ("current", new))}
@@ -614,6 +726,7 @@ def draw_image(table, i, kind, pair=None):
     gs = fig.add_gridspec(4, 2, width_ratios=[1.05, 1.4], hspace=0.35)
     ax = fig.add_subplot(gs[:3, 0])
     ax.imshow(a, origin="lower", cmap="gray", **_stretch(a))
+    _mark_centers(ax, pair, r.time)
     ax.set_title(_image_title(r, i, len(table)), fontsize=9)
     ax.set_xticks([])
     ax.set_yticks([])
@@ -648,9 +761,16 @@ def draw_image(table, i, kind, pair=None):
                 j = s["fns"].index(r.file)
                 pa.plot([s["time"][j]], [s[value][j]], "*", ms=14, color=c, mec="k")
         good = [samples(x)[value][samples(x)[flag] < 2] for x in (old, new) if x is not None]
-        lim = _robust_lim(good)
-        if lim:
-            pa.set_ylim(*lim)
+        if value == "wind":        # the bulk of the night; outliers as triangles at the edge
+            lim = _bulk_ylim(pa, good, lo=5, hi=95, pad=0.4, min_span=50.0)
+            for x, c in ((old, "0.55"), (new, "C3")):
+                if x is not None:
+                    sx = samples(x)
+                    _edge_marks(pa, sx["time"], sx[value], lim, color=c)
+        else:
+            lim = _robust_lim(good)
+            if lim:
+                pa.set_ylim(*lim)
         pa.axvline(r.time, color="C1", lw=1.5)
         pa.set_ylabel(ylabel, fontsize=8)
         pa.grid(alpha=0.3)
@@ -688,9 +808,12 @@ def contact_sheet(table, kind, pair=None, ncols=8, step=1):
         r = table.iloc[i]
         a = np.asarray(FPI.ReadIMG(r.path), float)
         ax.imshow(a[::2, ::2], origin="lower", cmap="gray", **_stretch(a))
+        if kind != "laser" or not r.get("rings", True):
+            _mark_centers(ax, {k: v for k, v in (pair or {}).items() if k != "old"}, r.time, scale=2.0,
+                          legend=False, ms=8)
         text = f"{i} {r.time:%H:%M} pk {r.p999:.0f}"
         if kind == "laser" and not r.get("rings", True):
-            text += "\nNO RINGS"
+            text += "\nNO LASER LIGHT"
         elif kind == "laser" and np.isfinite(r.get("cx", np.nan)):
             ax.plot(r.cx / 2, r.cy / 2, "+", color="C1", ms=8)
             text += f"\nd {r.cx - mx:+.2f}, {r.cy - my:+.2f}"

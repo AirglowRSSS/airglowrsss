@@ -237,3 +237,30 @@ def test_blank_laser_images_have_no_rings_and_no_centre(monkeypatch):
     t = rr.image_table(["rings", "blank"], laser=True)
     assert list(t.rings) == [True, False]
     assert t.cx[0] == 40.0 and np.isnan(t.cx[1])
+
+
+def test_center_function_follows_each_fit_choice():
+    r = results()
+    r["laser_times"] = [datetime.datetime(2025, 11, 13, 19) + datetime.timedelta(minutes=30 * i) for i in range(4)]
+    r["center_pixel"] = np.array([[250.0 + i, 260.0 - i] for i in range(4)])
+    f, source = rr.center_function(r)               # laser reference, 4 images: degree 0 = mean
+    assert "degree 0" in source and np.allclose(f(r["laser_times"][0]), (251.5, 258.5))
+    z = dict(results(laser=False), reference="zenith",
+             center_trend={"t0": "2025-11-13 19:00:00", "t": [0, 3600], "x": [250, 252], "y": [260, 260]})
+    f, source = rr.center_function(z)
+    assert source == "sky-fringe centre trend"
+    assert np.allclose(f(datetime.datetime(2025, 11, 13, 19, 30)), (251, 260))
+    assert np.allclose(f(datetime.datetime(2025, 11, 14, 3)), (252, 260))     # held at the end
+    c = dict(results(laser=False), reference="zenith", center_used=[255.0, 248.0], center_source="history")
+    names, source = rr.fit_centers(c)
+    assert set(names.values()) == {(255.0, 248.0)} and "history" in source
+    assert rr.center_function(dict(results(laser=False), reference="zenith"))[0] is None
+
+
+def test_wind_panels_ignore_outliers():
+    old, new = results(n=40), results(n=40)
+    new["LOSwind"] = np.r_[np.linspace(-60, 60, 38), 1100.0, -900.0]
+    fig = rr.plot_night(old, new)
+    lo, hi = fig.axes[3].get_ylim()           # row 2 (wind), first column; shared with the second
+    assert -200 < lo < -50 and 50 < hi < 200
+    assert any("2 beyond the axis" in t.get_text() for t in fig.axes[3].texts)
