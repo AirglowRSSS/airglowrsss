@@ -251,6 +251,157 @@ def refit_night(source, instrument, date, workdir, search="nearest", cloud_metho
             "cloud": (base, thresh, src), "stubs": paths}
 
 
+def _gate_locally(source, instrument, site, date, npz, log=print):
+    """The night's laser gate as live processing would record it (summarize +
+    evaluate against the records before the night), without writing it."""
+    res = load_results(npz)
+    rec = calibration_history.summarize(res, instrument, site, date)
+    y = int(date[:4])
+    keys = calibration_history.list_dates(source.client, source.bucket, instrument, [y - 1, y])
+    before = [d for d in sorted(keys) if d < date][-(calibration_history.CHI_WINDOW + 20):]
+    previous = [calibration_history.get_record(source.client, source.bucket, keys[d]) for d in before]
+    rec, _ = calibration_history.evaluate(rec, [p for p in previous if p])
+    verdict, reasons = calibration_history.laser_verdict(rec["gate"])
+    return {"n_laser": rec["n_laser"], "passed": bool(rec["gate"].get("passed")),
+            "reasons": list(rec["gate"].get("reasons") or []), "verdict": verdict}
+
+
+def live_refit_night(source, instrument, date, workdir, contrast_thresholds=(0.0, None), search="nearest",
+                     cloud_method="seasonal", log=print):
+    """Process a night locally as live processing does, once per laser
+    contrast threshold (FPI.LAS_CONTRAST_THRESH; 0 = the test off, None = the
+    code's value): the night's own laser first (reference 'laser'); on
+    BadLaserError, zenith with the history calibration. For the first tag
+    fitted with the laser, the laser gate is evaluated against the history
+    (not written). Outputs go to workdir/c{threshold}/; raw images are
+    downloaded once into workdir and removed at the end. Nothing is uploaded.
+    Note: live processing would then refit a night whose verdict is 'refit'
+    with the history calibration, and re-flag a 'flag' night T1; here the
+    verdict is only reported.
+
+    Returns {threshold: {'tags': {tag: 'laser' | 'zenith (...)' | error}, 'gate', 'stubs'}}."""
+    from airglow import FPI, FPIprocess
+    from airglow.dagster_airglow.assets.analysis_asset import find_sky_tags, plan_sky_tags
+    from airglow.exceptions import BadLaserError
+    nominal = _d(date)
+    site = fpiinfo.get_site_of(instrument, nominal)
+    raw = stubs(workdir)
+    download_night(source, instrument, site, date, workdir, log)
+    base, thresh, src = cloud_baseline.site_baseline(source.client, source.bucket, site, date,
+                                                     method=cloud_method, cache=True)
+    expected = fpiinfo.get_instr_info(instrument, nominal).get("expected_tags") or []
+    tags, _ = plan_sky_tags(find_sky_tags(raw["fpi"]), expected)
+    default = FPI.LAS_CONTRAST_THRESH
+    out = {}
+    calibration = "unset"
+    try:
+        for c in contrast_thresholds:
+            value = default if c is None else float(c)
+            FPI.LAS_CONTRAST_THRESH = value
+            paths = stubs(os.path.join(workdir, f"c{value:g}"))
+            status, gate = {}, None
+            common = dict(mysql=None, use_sky_center=True, fpi_dir=raw["fpi"], bw_dir=raw["cloudsensor"],
+                          x300_dir=raw["templogs/x300"], cloud_thresh=thresh, cloud_baseline=base,
+                          cloud_baseline_source=src, results_stub=paths["results"], madrigal_stub=paths["madrigal"],
+                          share_stub=paths["share"], temp_plots_stub=paths["temporary_plots"],
+                          send_to_website=False, send_to_madrigal=False)
+            for tag in tags:
+                try:
+                    with contextlib.redirect_stdout(io.StringIO()):
+                        FPIprocess.process_instr(instrument, nominal.year, nominal.timetuple().tm_yday,
+                                                 reference="laser", sky_line_tag=tag, **common)
+                    status[tag] = "laser"
+                    if gate is None:
+                        name = fpi_names.instrsitedate(instrument, site, date, tag)
+                        npz = [f for f in os.listdir(paths["results"]) if f.startswith(name) and f.endswith(".npz")]
+                        if npz:
+                            gate = _gate_locally(source, instrument, site, date,
+                                                 os.path.join(paths["results"], npz[0]), log)
+                except BadLaserError as err:
+                    if calibration == "unset":
+                        calibration = calibration_history.find_calibration(source.client, source.bucket, instrument,
+                                                                           site, date, search=search)
+                    try:
+                        with contextlib.redirect_stdout(io.StringIO()):
+                            FPIprocess.process_instr(instrument, nominal.year, nominal.timetuple().tm_yday,
+                                                     reference="zenith", calibration=calibration,
+                                                     sky_line_tag=tag, **common)
+                        status[tag] = f"zenith (bad laser: {err}; calibration {(calibration or {}).get('night')})"
+                    except Exception as err2:
+                        status[tag] = f"bad laser, zenith failed: {type(err2).__name__}: {err2}"
+                except Exception as err:
+                    status[tag] = f"{type(err).__name__}: {err}"
+                log(f"{instrument} {date} {tag} contrast >= {value:g}: {status[tag]}")
+            out[value] = {"tags": status, "gate": gate, "stubs": paths}
+    finally:
+        FPI.LAS_CONTRAST_THRESH = default
+        shutil.rmtree(raw["fpi"], ignore_errors=True)
+    return out
+
+
+def live_summary(instrument, date, runs):
+    """Rows of the live_refit_night comparison, one per threshold and tag: how
+    the night was fitted, laser frames used and dropped (by reason, from the
+    log), the gate, the median T (flag < 2) and flag counts, and the change
+    against the first threshold on the same sky images."""
+    site = fpiinfo.get_site_of(instrument, _d(date))
+    rows, first = [], {}
+    for k, (value, run) in enumerate(runs.items()):
+        for tag, st in run["tags"].items():
+            res_dir = run["stubs"]["results"]
+            name = fpi_names.instrsitedate(instrument, site, date, tag)
+            npz = os.path.join(res_dir, name + ".npz")
+            log = os.path.join(res_dir, name + ".log")
+            text = open(log, errors="replace").read() if os.path.exists(log) else ""
+            gate = run["gate"] or {}
+            row = {"date": date, "tag": tag, "contrast_min": value, "fitted": st.split(" (")[0], "status": st,
+                   "dropped_dim": text.count("laser fringes too dim"),
+                   "dropped_no_laser_light": text.count("no laser light (contrast"),
+                   "gate": None if not gate else ("passed" if gate["passed"] else ",".join(gate["reasons"])),
+                   "verdict": gate.get("verdict"), "n_laser_gate": gate.get("n_laser")}
+            if os.path.exists(npz):
+                r = load_results(npz)
+                T = np.asarray(r["T"], float)
+                f = np.asarray(r.get("temp_quality_flag", np.zeros(len(T))), float)
+                ok = np.isfinite(T) & (f < 2)
+                row.update(laser_frames_used=len(r.get("laser_fns", []) or []), reference=r.get("reference"),
+                           T_median=round(float(np.median(T[ok])), 1) if ok.any() else None,
+                           T012=_flag_counts(r, "temp"))
+                if k == 0:
+                    first[tag] = r
+                elif tag in first:
+                    cmp = compare_results(first[tag], r)
+                    row.update({"dT vs first": cmp["dT median"], "mean |dT| vs first": cmp["mean |dT|"],
+                                "median |dLOS| vs first": cmp.get("median |dLOS| m/s")})
+            rows.append(row)
+    return rows
+
+
+def live_refit_job(args):
+    """live_refit_night in a worker process: (env, instrument, date, outdir,
+    thresholds) -> {'date', 'rows' (live_summary), 'log'[, 'error']}. Skips
+    nights already done in outdir."""
+    import json
+    import logging
+    import matplotlib
+    matplotlib.use("Agg")
+    logging.getLogger("alembic").setLevel(logging.WARNING)
+    env, instrument, date, outdir, thresholds = args
+    workdir = os.path.join(outdir, instrument, date)
+    done = os.path.join(workdir, "live_status.json")
+    if os.path.exists(done):
+        return json.load(open(done))
+    msgs = []
+    try:
+        runs = live_refit_night(source_from_env(env), instrument, date, workdir, thresholds, log=msgs.append)
+        out = {"date": date, "rows": live_summary(instrument, date, runs), "log": msgs}
+    except Exception as err:
+        out = {"date": date, "rows": [], "error": f"{type(err).__name__}: {err}", "log": msgs}
+    os.makedirs(workdir, exist_ok=True)
+    json.dump(out, open(done, "w"), default=str)
+    return out
+
+
 def upload_night(client, bucket, result, year, results_path="results", summary_path="SummaryImages", log=print):
     """Upload a refit night's results and summary images, backing up what they
     replace. Logs of tags that failed (no npz) are not uploaded."""

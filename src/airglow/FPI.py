@@ -667,6 +667,19 @@ def get_conv_matrix_1D(instr_params, r, L, lam0, nFSRs = 4.):
 ZENITH_TREND_LEAD_S = 6 * 3600.   # lt0 this long before the trend's start (see zenith_center_functions)
 
 
+# A laser frame without laser light can still pass LAS_I_THRESH (p95 - p5 >= 13 counts): sky rings leaking into
+# the laser frames gave 18-27 counts on nights with the laser dead or blocked (minime05 2024-09-01, the 2026 test
+# filter), and FindCenter can find a centre on them. The contrast p99.9 - median separates the two: <= 27 counts on
+# every frame without laser light in the 2021-2026 survey (scripts/survey_laser_brightness.py), >= 40 on the dimmest
+# real lasers (minime11 before its Sep 2023 failure, minime05 June 2024). Frames below it are ignored. 0 disables.
+LAS_CONTRAST_THRESH = 35.  # counts
+
+
+def laser_contrast(img):
+    """p99.9 - median of a laser frame (counts): ~20 without laser light, ~100-3000 with it."""
+    return float(np.percentile(img, 99.9) - np.median(img))
+
+
 def zenith_center_functions(trend, local):
     """(lt0, cx, cy) for ParameterFit without a laser, from a centre trend
     {'t0': naive LocalTime 'YYYY-mm-dd HH:MM:SS', 't': seconds after t0, 'x', 'y'}
@@ -857,9 +870,16 @@ def ParameterFit(instrument, site, laser_fns, sky_fns, sky_line_tag='X',direc_to
             (cx,cy) = FindCenter(img)
 
             appx_I = np.percentile(img,95) - np.percentile(img,5)
+            contrast = laser_contrast(img)
             if appx_I < LAS_I_THRESH:
                 logfile.write(datetime.datetime.now().strftime('%m/%d/%Y %H:%M:%S %p: ') + \
                                 '%s laser fringes too dim (%.1f < %.1f). Ignoring this image...\n' % (fname, appx_I, LAS_I_THRESH))
+                fnames_to_remove.append(fname)
+
+            elif contrast < LAS_CONTRAST_THRESH:
+                logfile.write(datetime.datetime.now().strftime('%m/%d/%Y %H:%M:%S %p: ') + \
+                                '%s no laser light (contrast %.1f < %.1f counts; rings, if any, are sky emission). '
+                                'Ignoring this image...\n' % (fname, contrast, LAS_CONTRAST_THRESH))
                 fnames_to_remove.append(fname)
 
             # Make sure valid data returned

@@ -482,7 +482,8 @@ def raw_night(source, instrument, date, cache_dir, kinds=("laser", "red", "green
     return out
 
 
-RING_CONTRAST_MIN = 60.0     # counts of the 99.9th percentile above the median: laser rings present
+# laser light present: p99.9 - median at least FPI's LAS_CONTRAST_THRESH (35 counts), as FPI decides
+RING_CONTRAST_MIN = 35.0
 FPI_LAS_I_THRESH = 13.0      # FPI.ParameterFit's LAS_I_THRESH: laser images with p95 - p5 below it are ignored
 
 
@@ -506,7 +507,7 @@ def image_table(fns, laser=False):
         if laser:
             # a blank laser image (no laser light: laser off, failed or blocked) has a peak barely above its median;
             # good images are ~200 counts above. FindCenter on a blank image returns noise, so it is not run.
-            row["contrast"] = row["p999"] - row["median"]
+            row["contrast"] = row["p999"] - row["median"]          # FPI.laser_contrast
             # FPI.ParameterFit ignores a laser image with p95 - p5 below LAS_I_THRESH (13 counts)
             row["fpi_I"] = float(np.percentile(a, 95) - np.percentile(a, 5))
             row["fpi_uses"] = bool(row["fpi_I"] >= FPI_LAS_I_THRESH)

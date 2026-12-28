@@ -1,0 +1,30 @@
+"""The laser-frame contrast test in FPI.ParameterFit (FPI.LAS_CONTRAST_THRESH)."""
+import inspect
+
+import numpy as np
+
+from airglow import FPI
+
+
+def frame(rings_amplitude, n=200, seed=0):
+    rng = np.random.default_rng(seed)
+    y, x = np.mgrid[:n, :n]
+    r2 = (x - n / 2) ** 2 + (y - n / 2) ** 2
+    return 300 + rng.normal(0, 3, (n, n)) + rings_amplitude * (np.cos(r2 / 400.0) > 0.95)
+
+
+def test_contrast_separates_sky_leak_from_laser():
+    blank = frame(0)
+    faint_sky_rings = frame(12)
+    dim_laser = frame(60)
+    laser = frame(400)
+    c = [FPI.laser_contrast(a) for a in (blank, faint_sky_rings, dim_laser, laser)]
+    assert c[0] < c[1] < FPI.LAS_CONTRAST_THRESH < c[2] < c[3]
+    # the old test alone (p95 - p5 >= 13) passes the faint sky rings
+    assert np.percentile(faint_sky_rings, 95) - np.percentile(faint_sky_rings, 5) >= 13
+
+
+def test_parameter_fit_applies_the_contrast_test():
+    src = inspect.getsource(FPI.ParameterFit)
+    assert "laser_contrast(img)" in src and "contrast < LAS_CONTRAST_THRESH" in src
+    assert "no laser light (contrast" in src

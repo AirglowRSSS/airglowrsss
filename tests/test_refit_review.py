@@ -264,3 +264,8 @@ def test_wind_panels_ignore_outliers():
     lo, hi = fig.axes[3].get_ylim()           # row 2 (wind), first column; shared with the second
     assert -200 < lo < -50 and 50 < hi < 200
     assert any("2 beyond the axis" in t.get_text() for t in fig.axes[3].texts)
+
+
+def test_rings_threshold_matches_fpi():
+    from airglow import FPI
+    assert rr.RING_CONTRAST_MIN == FPI.LAS_CONTRAST_THRESH
