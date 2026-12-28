@@ -166,11 +166,27 @@ def test_browse_renders_each_step_and_survives_a_bad_image(monkeypatch):
     controls, status, image = box.children
     slider = controls.children[-1]
     first = image.value
-    assert first[:4] == b"\x89PNG"
-    slider.value = 1
-    assert image.value != first and status.value == ""
+    assert first[:2] == b"\xff\xd8" and "1/3: a" in status.value
     slider.value = 2
-    assert "truncated file" in status.value and "c" in status.value
+    assert image.value != first and "2/3: b" in status.value
+    slider.value = 3
+    assert "truncated file" in status.value and "3/3: c" in status.value
+
+
+def test_browse_output_mode(monkeypatch):
+    import IPython.display
+    import matplotlib.pyplot as plt
+    import pandas as pd
+    import pytest
+    pytest.importorskip("ipywidgets")
+    shown = []
+    monkeypatch.setattr(IPython.display, "display", lambda *a, **k: shown.extend(a))
+    monkeypatch.setattr(rr, "draw_image", lambda table, i, kind, pair=None: plt.figure(figsize=(1, 1)))
+    rr.browse(pd.DataFrame({"file": ["a", "b"]}), "red", mode="output")
+    box = next(x for x in shown if hasattr(x, "children"))
+    controls, status, view = box.children
+    controls.children[-1].value = 2
+    assert "2/2: b" in status.value and type(view).__name__ == "Output"
 
 
 def test_difference_axes_follow_the_bulk_not_the_outliers():

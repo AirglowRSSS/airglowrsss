@@ -726,10 +726,18 @@ def render_png(fig, dpi=80, fmt="png"):
     return buf.getvalue()
 
 
-def browse(table, kind, pair=None, dpi=80):
-    """Click through a night's images (ipywidgets: slider, buttons, play).
-    Each step renders draw_image to a PNG shown in an Image widget. Without
-    ipywidgets: shows the first image and says how to install it."""
+def browse(table, kind, pair=None, dpi=80, mode="image", fmt="jpeg"):
+    """Click through a night's images (ipywidgets): the number box's arrows
+    (or typing a number) step one image; the slider (arrow keys once
+    clicked) and play move through the night.
+
+    mode 'image' (default): each step renders draw_image to a picture (fmt
+    'jpeg' or 'png') shown in an Image widget. mode 'output': each step draws
+    an ordinary inline figure in an Output widget (the classic ipywidgets
+    pattern), for browsers where the Image widget does not update. A status
+    line under the controls gives the image shown and the kernel's time, or
+    the error if a step failed. Without ipywidgets: shows the first image."""
+    import time
     import matplotlib.pyplot as plt
     from IPython.display import display
     if not len(table):
@@ -738,32 +746,49 @@ def browse(table, kind, pair=None, dpi=80):
     try:
         import ipywidgets as w
     except ImportError:
-        print("ipywidgets is not installed (pip install ipywidgets, then restart the kernel); "
+        print("ipywidgets is not installed (pip install ipywidgets, then restart JupyterLab); "
               "showing the first image. draw_image(table, i, kind, pair) shows image i.")
         display(draw_image(table, 0, kind, pair))
         plt.close("all")
         return None
-    slider = w.IntSlider(0, 0, len(table) - 1, description=kind, continuous_update=False,
-                         layout=w.Layout(width="55%"))
-    play = w.Play(min=0, max=len(table) - 1, interval=1500)
+    # every control changes the image number in the browser (jslink), and the kernel follows the slider: kernel-side
+    # button handlers that set the slider stalled the view in some browsers
+    n = len(table)
+    slider = w.IntSlider(1, 1, n, description=kind, continuous_update=False, layout=w.Layout(width="50%"))
+    step = w.BoundedIntText(1, min=1, max=n, step=1, description="image", layout=w.Layout(width="160px"))
+    play = w.Play(min=1, max=n, interval=2000)
     w.jslink((play, "value"), (slider, "value"))
-    prev, nxt = w.Button(description="< prev"), w.Button(description="next >")
-    prev.on_click(lambda _: setattr(slider, "value", max(0, slider.value - 1)))
-    nxt.on_click(lambda _: setattr(slider, "value", min(len(table) - 1, slider.value + 1)))
-    image = w.Image(format="png", layout=w.Layout(width="100%"))
+    w.jslink((step, "value"), (slider, "value"))
     status = w.HTML()
+    if mode == "output":
+        view = w.Output()
+    else:
+        view = w.Image(format=fmt, layout=w.Layout(width="100%"))
 
     def show(change=None):
+        i, t0 = slider.value - 1, time.time()
         try:
-            image.value = render_png(draw_image(table, slider.value, kind, pair), dpi)
-            status.value = ""
+            fig = draw_image(table, i, kind, pair)
+            if mode == "output":
+                with view:
+                    view.clear_output(wait=True)
+                    display(fig)
+                plt.close(fig)
+                size = ""
+            else:
+                data = render_png(fig, dpi, fmt)
+                view.value = data
+                size = f", {len(data) // 1000} kB"
+            status.value = (f"{i + 1}/{len(table)}: {table.file.iloc[i]} "
+                            f"<span style='color:gray'>(kernel {time.time() - t0:.2f} s{size})</span>")
         except Exception as err:          # a bad file should not stop the browser
             plt.close("all")
-            status.value = f"<b>{table.file.iloc[slider.value]}</b>: {type(err).__name__}: {err}"
+            status.value = (f"<b style='color:#c00'>{i + 1}/{len(table)}: {table.file.iloc[i]}: "
+                            f"{type(err).__name__}: {err}</b>")
 
     slider.observe(show, names="value")
+    display(w.VBox([w.HBox([step, play, slider]), status, view]))
     show()
-    display(w.VBox([w.HBox([prev, nxt, play, slider]), status, image]))
     return None
 
 
