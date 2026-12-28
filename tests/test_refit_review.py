@@ -171,3 +171,30 @@ def test_browse_renders_each_step_and_survives_a_bad_image(monkeypatch):
     assert image.value != first and status.value == ""
     slider.value = 2
     assert "truncated file" in status.value and "c" in status.value
+
+
+def test_difference_axes_follow_the_bulk_not_the_outliers():
+    old, new = results(n=40), results(n=40)
+    new["LOSwind"] = old["LOSwind"] + np.r_[np.full(38, 3.0), 400.0, -350.0]
+    fig = rr.plot_night_diff(old, new)
+    lo, hi = fig.axes[1].get_ylim()
+    assert lo <= 0 < 3 < hi < 50
+    assert "2 beyond the axis" in fig.axes[1].get_title(loc="left")
+
+
+def test_contact_sheet_runs_without_widgets(tmp_path, monkeypatch):
+    import pandas as pd
+    from airglow import FPI
+
+    class Img(np.ndarray):
+        pass
+    img = np.random.default_rng(0).normal(100, 5, (64, 64)).view(Img)
+    img.info = {}
+    monkeypatch.setattr(FPI, "ReadIMG", lambda path: img)
+    r = results(n=4)
+    t = pd.DataFrame({"file": [os.path.basename(f) for f in r["sky_fns"]] + ["CVO_XR_x.hdf5"], "path": "x",
+                      "time": list(r["sky_times"]) + [r["sky_times"][-1]], "p999": 120.0})
+    fig = rr.contact_sheet(t, "red", {"new": r}, ncols=3)
+    titles = [a.get_title() for a in fig.axes if a.get_title()]
+    assert len(titles) == 5 and "not in fit" in titles[-1] and "T 900" in titles[0]
+    assert rr.render_png(fig, dpi=30, fmt="jpeg")[:2] == b"\xff\xd8"

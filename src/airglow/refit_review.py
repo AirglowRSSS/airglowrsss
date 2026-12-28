@@ -287,14 +287,24 @@ def plot_night_diff(old, new, title=""):
         ax.axhline(0, color="0.5", lw=0.8)
         ax.set_ylabel(ylabel)
         ax.grid(alpha=0.3)
-        lim = _robust_lim([d["x"][d["f"] < 2]] if (d["f"] < 2).any() else [d["x"]], min_span=10.0)
+        # scale to the bulk (10-90%, flag < 2, zero included), not to outliers; points beyond: triangles at the edge
+        lim = _robust_lim([d["x"][d["f"] < 2]] if (d["f"] < 2).any() else [d["x"]], pad=0.6, lo=10, hi=90,
+                          min_span=10.0)
+        n_out = 0
         if lim:
+            lim = (min(lim[0], -0.1 * (lim[1] - lim[0])), max(lim[1], 0.1 * (lim[1] - lim[0])))
             ax.set_ylim(*lim)
+            for edge, beyond, marker in ((lim[1], d["x"] > lim[1], "^"), (lim[0], d["x"] < lim[0], "v")):
+                if beyond.any():
+                    n_out += int(beyond.sum())
+                    ax.plot(list(d["time"][beyond]), np.full(beyond.sum(), edge), marker, ms=6, color="0.3",
+                            clip_on=False, ls="none")
         ax.ticklabel_format(axis="y", useOffset=False)
         good = d["x"][(d["f"] < 2) & np.isfinite(d["x"])]
         if len(good):
             ax.set_title(f"median {np.median(good):+.1f}, mean |.| {np.mean(np.abs(good)):.1f} "
-                         f"(flag < 2 in v2, {len(good)} images)", fontsize=9, loc="left")
+                         f"(flag < 2 in v2, {len(good)} images)"
+                         + (f"; {n_out} beyond the axis (triangles)" if n_out else ""), fontsize=9, loc="left")
     axes[0].legend(fontsize=8, ncol=5, loc="upper right")
     axes[1].tick_params(axis="x", rotation=30)
     fig.suptitle(title)
@@ -640,12 +650,61 @@ def draw_image(table, i, kind, pair=None):
     return fig
 
 
-def render_png(fig, dpi=80):
-    """A figure as PNG bytes (closes the figure)."""
+def contact_sheet(table, kind, pair=None, ncols=8, step=1):
+    """All of a night's images (every `step`-th) as thumbnails: a static
+    figure that shows in any notebook viewer (no ipywidgets). Each title:
+    index, local time and peak counts; laser images also mark the measured
+    ring centre and give its offset (px) from the night's median; sky
+    images give the current fit's T and flags (x: not in the fit)."""
+    import matplotlib.pyplot as plt
+    from airglow import FPI
+    idx = list(range(0, len(table), max(1, step)))
+    if not idx:
+        return None
+    nrows = int(np.ceil(len(idx) / ncols))
+    fig, axes = plt.subplots(nrows, ncols, figsize=(2.1 * ncols, 2.35 * nrows), squeeze=False)
+    s = samples((pair or {}).get("new")) if kind != "laser" else None
+    lookup = {f: j for j, f in enumerate(s["fns"])} if s else {}
+    mx = np.nanmedian(table.cx) if kind == "laser" and "cx" in table else np.nan
+    my = np.nanmedian(table.cy) if kind == "laser" and "cy" in table else np.nan
+    for ax in axes.ravel():
+        ax.axis("off")
+    for ax, i in zip(axes.ravel(), idx):
+        r = table.iloc[i]
+        a = np.asarray(FPI.ReadIMG(r.path), float)
+        ax.imshow(a[::2, ::2], origin="lower", cmap="gray", **_stretch(a))
+        text = f"{i} {r.time:%H:%M} pk {r.p999:.0f}"
+        if kind == "laser" and np.isfinite(r.get("cx", np.nan)):
+            ax.plot(r.cx / 2, r.cy / 2, "+", color="C1", ms=8)
+            text += f"\nd {r.cx - mx:+.2f}, {r.cy - my:+.2f}"
+        elif kind != "laser":
+            j = lookup.get(r.file)
+            text += ("\nnot in fit" if j is None else
+                     f"\n{s['direction'][j][:1]} T {s['T'][j]:.0f} T{s['tflag'][j]:.0f}W{s['wflag'][j]:.0f}")
+        ax.set_title(text, fontsize=7)
+    fig.suptitle(f"{kind} images ({len(idx)} of {len(table)}; index, local time, peak counts"
+                 + ("; centre offset from the night's median [px])" if kind == "laser" else
+                    "; direction, T and flags of the current fit)"), fontsize=10)
+    fig.tight_layout(rect=(0, 0, 1, 1 - 0.35 / (2.35 * nrows)))
+    return fig
+
+
+def show_images(table, kind, pair=None, indices=(0,)):
+    """draw_image for the chosen image indices (static; any viewer)."""
+    from IPython.display import display
+    import matplotlib.pyplot as plt
+    for i in indices:
+        fig = draw_image(table, i, kind, pair)
+        display(fig)
+        plt.close(fig)
+
+
+def render_png(fig, dpi=80, fmt="png"):
+    """A figure as PNG (or fmt: 'jpeg') bytes (closes the figure)."""
     import io
     import matplotlib.pyplot as plt
     buf = io.BytesIO()
-    fig.savefig(buf, format="png", dpi=dpi)
+    fig.savefig(buf, format=fmt, dpi=dpi)
     plt.close(fig)
     return buf.getvalue()
 
