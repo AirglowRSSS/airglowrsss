@@ -59,3 +59,20 @@ python scripts/refit_fpi_nights.py -i minime12 --start 20250701 --end 20251231  
 python scripts/refit_fpi_nights.py -i minime12 --dates 20251203 --local ~/airglow-test/refit  # refit locally
 python scripts/refit_fpi_nights.py -i minime12 --start 20250801 --end 20250831 --write     # refit + upload, with backups
 ```
+
+## v1 / v2 review (after a write)
+
+`notebooks/v1_v2_review.ipynb` compares nights rewritten by `--write` (v2.0, `results/`) with the files
+they replaced (`results_previous/v1/`), and steps through a night's raw images:
+
+1. one night and line: T, LOS wind and brightness by direction, v1 and v2 side by side, the
+   differences on the same images, fit health, summary images and the logs' flag lines;
+2. a range of nights: nightly medians of rewritten nights among their neighbours (continuity);
+3. raw images: laser images beside the night's laser fit (centre, etalon gap, alpha, intensity,
+   chi2, counts), sky images beside the night's T, wind and brightness (needs `ipywidgets`);
+4. the calibration history around a night (gates, breaks, overrides);
+5. the nights the dry run marked for review.
+
+Reads only; downloads are cached in `~/airglow-test/v1_v2_review` (raw images ~2 MB each, ~80 MB for a
+night's laser images). Copy it before running (`cp notebooks/v1_v2_review.ipynb notebooks/my_review.ipynb`).
+The plotting code is `src/airglow/refit_review.py`.

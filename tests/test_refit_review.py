@@ -1,0 +1,173 @@
+"""Tests for the v1 / v2 review helpers (airglow/refit_review.py)."""
+import datetime
+import json
+import os
+
+import matplotlib
+import numpy as np
+
+matplotlib.use("Agg")
+
+from airglow import calibration_history as ch  # noqa: E402
+from airglow import refit_review as rr  # noqa: E402
+
+
+def results(n=10, T0=900.0, start=datetime.datetime(2025, 11, 13, 19), laser=True, prefix="CVO_XR"):
+    times = [start + datetime.timedelta(minutes=20 * i) for i in range(n)]
+    out = {"T": np.full(n, T0) + np.arange(n), "sigma_T": np.full(n, 10.0), "LOSwind": np.arange(n, dtype=float),
+           "sigma_LOSwind": np.full(n, 2.0), "temp_quality_flag": np.zeros(n), "wind_quality_flag": np.zeros(n),
+           "skyI": np.ones(n), "direction": ["Zenith", "North"] * (n // 2), "sky_times": times,
+           "sky_fns": [f"/x/{prefix}_{t:%Y%m%d_%H%M%S}.hdf5" for t in times], "reference": "laser"}
+    if laser:
+        lt = [start + datetime.timedelta(minutes=30 * i) for i in range(4)]
+        out.update(laser_fns=[f"/x/CVO_L_{t:%Y%m%d_%H%M%S}.hdf5" for t in lt], laser_times=lt,
+                   center_pixel=np.array([[250.0 + i, 260.0] for i in range(4)]), laser_chisqr=np.ones(4),
+                   laser_value={"t": np.array([0.0128, 0.0128 + 1e-9, 0.0128, 0.0128]), "alpha": np.ones(4),
+                                "I": np.ones(4), "B": np.ones(4), "R": np.ones(4)})
+    return out
+
+
+def save(root, key, res):
+    path = os.path.join(root, key)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    np.savez(path, FPI_Results=np.array([res], dtype=object))
+
+
+def bucket(tmp_path):
+    """A rewritten night (20251113, v1 backup), a night not rewritten
+    (20251110) and a green file for the rewritten night."""
+    root = str(tmp_path / "bucket")
+    old = results()
+    new = dict(results(T0=850.0), processing_version="2.0", reference="zenith", calibration_night="20251110")
+    save(root, "results_previous/v1/2025/minime10_cvo_20251113_xr.npz", old)
+    save(root, "results/2025/minime10_cvo_20251113_xr.npz", new)
+    save(root, "results/2025/minime10_cvo_20251113_xg.npz", results(prefix="CVO_XG"))
+    save(root, "results/2025/minime10_cvo_20251110_xr.npz", results(T0=870.0))
+    return rr.LocalSource(root)
+
+
+def test_load_pair_finds_the_backup_of_a_rewritten_night(tmp_path):
+    src = bucket(tmp_path)
+    p = rr.load_pair(src, "minime10", "20251113", "red", str(tmp_path / "c"))
+    assert p["rewritten"] and p["key"].endswith("_xr.npz")
+    assert p["old"]["reference"] == "laser" and p["new"]["reference"] == "zenith"
+    q = rr.load_pair(src, "minime10", "20251110", "red", str(tmp_path / "c"))
+    assert not q["rewritten"] and q["old"] is None and q["new"] is not None
+    assert rr.load_pair(src, "minime10", "20251110", "green", str(tmp_path / "c"))["key"] is None
+
+
+def test_current_file_is_not_served_from_the_cache(tmp_path):
+    """A night rewritten after a first look must show the new file."""
+    src = bucket(tmp_path)
+    cache = str(tmp_path / "c")
+    rr.load_pair(src, "minime10", "20251110", "red", cache)
+    save(src.root, "results/2025/minime10_cvo_20251110_xr.npz", dict(results(T0=700.0), processing_version="2.0"))
+    p = rr.load_pair(src, "minime10", "20251110", "red", cache)
+    assert p["new"]["processing_version"] == "2.0" and p["new"]["T"][0] == 700.0
+
+
+def test_matched_pairs_images_by_file_name():
+    old, new = results(), results()
+    for k in ("T", "sigma_T", "LOSwind", "sigma_LOSwind", "temp_quality_flag", "wind_quality_flag", "skyI"):
+        new[k] = new[k][3:]
+    new["sky_fns"], new["sky_times"], new["direction"] = new["sky_fns"][3:], new["sky_times"][3:], new["direction"][3:]
+    a, b = rr.matched(old, new)
+    assert list(a) == list(range(3, 10)) and list(b) == list(range(7))
+    assert rr.matched(old, None)[0].size == 0
+
+
+def test_nightly_uses_flag_below_2_and_max_sigma():
+    r = results(n=6)
+    r["temp_quality_flag"] = np.array([0, 1, 2, 2, 0, 0])
+    r["sigma_T"] = np.array([10, 10, 10, 10, 80, 10.0])
+    s = rr.nightly(r)
+    assert s["n_used"] == 4 and np.isclose(s["T2_frac"], 2 / 6)
+    assert rr.nightly(r, max_sigma=50)["n_used"] == 3
+
+
+def test_range_table_marks_rewritten_nights_and_the_change(tmp_path):
+    src = bucket(tmp_path)
+    t = rr.range_table(src, "minime10", "red", "20251113", "20251113", str(tmp_path / "c"), pad_days=5)
+    assert list(t.date) == ["20251110", "20251113"]
+    assert list(t.rewritten) == [False, True] and list(t.in_range) == [False, True]
+    assert np.isclose(t.set_index("date").dT_median["20251113"], -50.0)
+    rr.plot_range(t, "x", "20251113", "20251113")
+
+
+def test_plots_run_with_and_without_a_backup(tmp_path):
+    src = bucket(tmp_path)
+    p = rr.load_pair(src, "minime10", "20251113", "red", str(tmp_path / "c"))
+    rr.plot_night(p["old"], p["new"])
+    assert rr.plot_night_diff(p["old"], p["new"]) is not None
+    q = rr.load_pair(src, "minime10", "20251110", "red", str(tmp_path / "c"))
+    rr.plot_night(q["old"], q["new"])
+    assert rr.plot_night_diff(q["old"], q["new"]) is None
+
+
+def test_laser_series_lines_up_with_the_raw_images():
+    r = results()
+    files = [os.path.basename(f) for f in r["laser_fns"]]
+    s = rr._laser_series(r, ["CVO_L_19990101_000000.hdf5"] + files)
+    assert np.isnan(s["cx"][0]) and list(s["cx"][1:]) == [250.0, 251.0, 252.0, 253.0]
+    assert np.isclose(s["dt_nm"][2], 1.0)
+    assert rr._laser_series(results(laser=False), files) == {}
+
+
+def test_raw_keys_keep_the_night_from_noon_to_noon_by_kind(tmp_path):
+    root = tmp_path / "bucket"
+    names = {"20251112": ["CVO_L_20251112_230000.hdf5"],
+             "20251113": ["CVO_L_20251113_110000.hdf5", "CVO_L_20251113_180000.hdf5", "CVO_XR_20251113_190000.hdf5",
+                          "CVO_XG_20251113_190100.hdf5", "CVO_B_20251113_170000.hdf5"],
+             "20251114": ["CVO_L_20251114_050000.hdf5", "CVO_L_20251114_130000.hdf5"]}
+    for d, fs in names.items():
+        folder = root / "fpi" / "minime10" / "cvo" / "2025" / d
+        folder.mkdir(parents=True)
+        for f in fs:
+            (folder / f).write_bytes(b"")
+    k = rr.raw_keys(rr.LocalSource(str(root)), "minime10", "20251113")
+    assert [os.path.basename(x) for x in k["laser"]] == ["CVO_L_20251113_180000.hdf5", "CVO_L_20251114_050000.hdf5"]
+    assert [os.path.basename(x) for x in k["red"]] == ["CVO_XR_20251113_190000.hdf5"]
+    assert [os.path.basename(x) for x in k["green"]] == ["CVO_XG_20251113_190100.hdf5"]
+
+
+def test_local_source_serves_the_calibration_history(tmp_path):
+    root = tmp_path / "bucket"
+    rec = {"instrument": "minime10", "site": "cvo", "date": "20251110", "center": [250, 260],
+           "params": {"a1": 0.1, "b0": 2.0, "t": 0.0128}, "gate": {"passed": True}, "break": False}
+    key = ch.record_key("minime10", "cvo", "20251110")
+    (root / os.path.dirname(key)).mkdir(parents=True)
+    (root / key).write_text(json.dumps(rec))
+    src = rr.LocalSource(str(root))
+    recs = rr.history_records(src, "minime10", "20251101", "20251130")
+    assert [r["date"] for r in recs] == ["20251110"]
+    assert ch.get_record(src.client, src.bucket, "calibration/minime10/2025/none.json") is None
+    rr.plot_history(recs, "minime10", "20251101", "20251130", ["20251110"])
+
+
+def test_browse_renders_each_step_and_survives_a_bad_image(monkeypatch):
+    import IPython.display
+    import matplotlib.pyplot as plt
+    import pandas as pd
+    import pytest
+    w = pytest.importorskip("ipywidgets")
+    shown = []
+    monkeypatch.setattr(IPython.display, "display", lambda *a, **k: shown.extend(a))
+
+    def fake_draw(table, i, kind, pair=None):
+        if i == 2:
+            raise OSError("truncated file")
+        fig = plt.figure(figsize=(1 + i, 1))
+        return fig
+
+    monkeypatch.setattr(rr, "draw_image", fake_draw)
+    table = pd.DataFrame({"file": ["a", "b", "c"]})
+    rr.browse(table, "laser")
+    box = shown[-1]
+    controls, status, image = box.children
+    slider = controls.children[-1]
+    first = image.value
+    assert first[:4] == b"\x89PNG"
+    slider.value = 1
+    assert image.value != first and status.value == ""
+    slider.value = 2
+    assert "truncated file" in status.value and "c" in status.value
