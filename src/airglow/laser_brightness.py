@@ -209,3 +209,55 @@ def plot(df, instrument, measure_key="contrast", thresholds=()):
     ax.set_title(f"{instrument}: laser-frame {measure_key} by calibration-history category")
     fig.tight_layout()
     return fig
+
+
+# ---------------------------------------------------------------------------
+# Which recorded nights were fitted mostly on frames without laser light
+# ---------------------------------------------------------------------------
+
+DEFAULT_I_PER_CONTRAST = 1.24     # fitted fringe intensity I / contrast on a good minime10 night (corr 0.99)
+
+
+def i_per_contrast(survey, nights):
+    """Median fitted I / contrast per instrument, from survey frames that a
+    night's fit used: survey rows (instrument, date, file, contrast) and
+    nights {(instrument, date): {file: I}}. {instrument: (ratio, n frames)}."""
+    out = {}
+    if survey is None or not len(survey):
+        return out
+    for instr, g in survey[survey.contrast.notna()].groupby("instrument"):
+        r = [nights[(instr, d)][f] / c for d, f, c in zip(g.date, g.file, g.contrast)
+             if (instr, d) in nights and f in nights[(instr, d)] and c >= 35]
+        if r:
+            out[instr] = (float(np.median(r)), len(r))
+    return out
+
+
+def night_light(res, i_thresh):
+    """{'n_laser', 'n_no_light', 'I_median', 'I_min'} of one night's stored laser
+    fit: frames whose fitted fringe intensity I is below i_thresh count as
+    without laser light."""
+    fns = res.get("laser_fns", []) or []
+    I = np.asarray((res.get("laser_value") or {}).get("I", []), float)
+    if not len(fns) or len(I) != len(fns):
+        return {"n_laser": len(fns), "n_no_light": None, "I_median": None, "I_min": None}
+    return {"n_laser": len(fns), "n_no_light": int((I < i_thresh).sum()),
+            "I_median": round(float(np.median(I)), 1), "I_min": round(float(np.min(I)), 1)}
+
+
+def check_night(source, instrument, date, keys, cache_dir):
+    """{file: I} and the night's stored-fit summary from its red results file
+    (another line if there is no red one); None without a laser fit."""
+    from airglow import refit_review
+    key = refit_review.key_for(keys, "red") or sorted(keys)[0]
+    path = os.path.join(cache_dir, os.path.basename(key))
+    try:
+        source.download(key, path)
+        res = refit.load_results(path)
+    finally:
+        if os.path.exists(path):
+            os.remove(path)
+    fns = [os.path.basename(f) for f in res.get("laser_fns", []) or []]
+    I = list((res.get("laser_value") or {}).get("I", []))
+    return {"key": key, "reference": res.get("reference"), "res": {"laser_fns": fns, "laser_value": {"I": I}},
+            "I_by_file": dict(zip(fns, map(float, I))) if len(I) == len(fns) else {}}

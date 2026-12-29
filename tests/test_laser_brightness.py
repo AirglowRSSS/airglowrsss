@@ -94,3 +94,19 @@ def test_summary_and_plot():
     assert list(s.category) == ["ok", "no record"]
     assert s.set_index("category").fpi_uses["no record"] > 0.5
     lb.plot(frames(), "minime05", "fpi_I", [40.0])
+
+
+def test_night_light_counts_frames_below_the_intensity_threshold():
+    res = {"laser_fns": [f"f{i}" for i in range(12)],
+           "laser_value": {"I": [25.0] * 8 + [400.0] * 4}}
+    out = lb.night_light(res, 35 * 1.24)
+    assert out["n_laser"] == 12 and out["n_no_light"] == 8 and out["I_min"] == 25.0
+    assert lb.night_light({"laser_fns": []}, 40)["n_no_light"] is None
+
+
+def test_i_per_contrast_from_survey_frames_with_laser_light():
+    survey = pd.DataFrame({"instrument": ["minime12"] * 3, "date": ["d1", "d2", "d3"],
+                           "file": ["a", "b", "c"], "contrast": [100.0, 200.0, 20.0]})
+    nights = {("minime12", "d1"): {"a": 130.0}, ("minime12", "d2"): {"b": 250.0}, ("minime12", "d3"): {"c": 300.0}}
+    ratio, n = lb.i_per_contrast(survey, nights)["minime12"]
+    assert n == 2 and abs(ratio - 1.275) < 1e-9          # the frame without laser light (contrast 20) is not used
