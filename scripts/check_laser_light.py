@@ -14,9 +14,14 @@ contrast; the ratio per instrument from the brightness survey's frames when
 --survey is given, else 1.24). Frames with I < 35 x ratio count as without
 laser light.
 
+FPI also ignores laser frames whose fit failed: reduced chi^2 above
+FPI.LAS_CHI_FACTOR (5) x the night's median (FPI.laser_chi_outliers), counted
+here from the stored laser_chisqr of the frames with laser light.
+
 Per night: category (ok / flagged / unusable, from the calibration
-history), laser frames in the fit, frames without laser light, and what the
-new test would do: 'bad laser' (frames dropped, fewer than 10 left: the
+history), laser frames in the fit, frames without laser light, failed fits
+(n_bad_fit), and what the new tests would do ('bad laser (fits)': fewer than
+10 left after the chi^2 rule): 'bad laser' (frames dropped, fewer than 10 left: the
 night would be refitted with the history calibration), 'frames dropped' (10
 or more left), or 'no change'.
 
@@ -30,6 +35,7 @@ import logging
 import os
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
+import numpy as np
 import pandas as pd
 
 from airglow import FPI
@@ -93,18 +99,31 @@ def main(argv=None):
         ratio = ratios.get(instr, (lb.DEFAULT_I_PER_CONTRAST, 0))[0]
         rec = meta[(instr, d)] or {}
         light = lb.night_light(fit["res"], FPI.LAS_CONTRAST_THRESH * ratio)
+        fits_ = lb.night_bad_fits(fit["res"])
         left = None if light["n_no_light"] is None else light["n_laser"] - light["n_no_light"]
+        # the chi^2 rule runs on the frames the contrast test keeps; on the stored fit, count the outliers among them
+        if left is not None and fit["res"]["laser_chisqr"]:
+            I = np.asarray(fit["res"]["laser_value"]["I"], float)
+            chi = np.asarray(fit["res"]["laser_chisqr"], float)
+            lit = I >= FPI.LAS_CONTRAST_THRESH * ratio
+            fits_["n_bad_fit"] = len(FPI.laser_chi_outliers(chi[lit])) if lit.sum() >= FPI.LAS_MIN_FRAMES_AFTER_CONTRAST else 0
+            left_fit = left - fits_["n_bad_fit"]
+        else:
+            left_fit = left
         if light["n_no_light"] is None:
             new = "no laser fit stored"
         elif light["n_no_light"] and left < FPI.LAS_MIN_FRAMES_AFTER_CONTRAST:
             new = "bad laser"
-        elif light["n_no_light"]:
+        elif fits_["n_bad_fit"] and left_fit < FPI.LAS_MIN_FRAMES_AFTER_CONTRAST:
+            new = "bad laser (fits)"
+        elif light["n_no_light"] or fits_["n_bad_fit"]:
             new = "frames dropped"
         else:
             new = "no change"
         rows.append({"instrument": instr, "date": d, "category": lb.night_category(rec),
                      "reasons": ",".join((rec.get("gate") or {}).get("reasons") or []),
-                     "reference": fit["reference"], **light, "frames_with_light": left, "new_test": new})
+                     "reference": fit["reference"], **light, "frames_with_light": left, **fits_,
+                     "frames_left": left_fit, "new_test": new})
     df = pd.DataFrame(rows)
     path = os.path.join(args.out, "laser_light_nights.csv")
     df.to_csv(path, index=False)
@@ -112,7 +131,7 @@ def main(argv=None):
         if len(df):
             logger.info("nights by category and what the new test would do:\n%s",
                         pd.crosstab([df.instrument, df.category], df.new_test).to_string())
-            hit = df[df.new_test.isin(["bad laser", "frames dropped"]) & (df.category != "unusable")]
+            hit = df[df.new_test.isin(["bad laser", "bad laser (fits)", "frames dropped"]) & (df.category != "unusable")]
             logger.info("nights that keep their own laser fit now (ok / flagged) and that the new test changes:\n%s",
                         hit.drop(columns=["reference"]).to_string(index=False) if len(hit) else "(none)")
     logger.info(f"Written to {path}")

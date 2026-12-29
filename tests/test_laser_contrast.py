@@ -37,3 +37,17 @@ def test_too_few_frames_left_is_a_bad_laser():
     src = inspect.getsource(FPI.ParameterFit)
     i = src.index("n_no_laser_light and len(lasers) < LAS_MIN_FRAMES_AFTER_CONTRAST")
     assert "raise BadLaserError" in src[i:i + 600]
+
+
+def test_chi_outliers_relative_to_the_nights_median():
+    chi = [24.0] * 20 + [730.0]                      # minime05 2024-08-12 01:21 against the night
+    assert FPI.laser_chi_outliers(chi) == [20]
+    assert FPI.laser_chi_outliers([20, 25, 30, 36, 28, 22]) == []        # good night: max/median ~1.5
+    assert FPI.laser_chi_outliers([20, 25, 900]) == []                    # too few fits for a median
+    assert FPI.laser_chi_outliers([24.0] * 6 + [np.nan]) == [6]           # a fit without chi^2 is a failed fit
+
+
+def test_parameterfit_drops_failed_fits_before_interpolation():
+    src = inspect.getsource(FPI.ParameterFit)
+    i, j = src.index("laser_chi_outliers(laser_redchi)"), src.index("Spline fit to the parameters")
+    assert i < j and "raise BadLaserError" in src[i:j]

@@ -245,6 +245,18 @@ def night_light(res, i_thresh):
             "I_median": round(float(np.median(I)), 1), "I_min": round(float(np.min(I)), 1)}
 
 
+def night_bad_fits(res):
+    """{'n_bad_fit', 'chi_median', 'chi_max'} of one night's stored laser fit:
+    frames that FPI's chi^2 rule (FPI.laser_chi_outliers) would now ignore."""
+    from airglow import FPI
+    chi = res.get("laser_chisqr")
+    chi = np.asarray([] if chi is None else chi, float)
+    if not len(chi):
+        return {"n_bad_fit": None, "chi_median": None, "chi_max": None}
+    return {"n_bad_fit": len(FPI.laser_chi_outliers(chi)), "chi_median": round(float(np.nanmedian(chi)), 1),
+            "chi_max": round(float(np.nanmax(chi)), 1)}
+
+
 def check_night(source, instrument, date, keys, cache_dir):
     """{file: I} and the night's stored-fit summary from its red results file
     (another line if there is no red one); None without a laser fit."""
@@ -259,5 +271,8 @@ def check_night(source, instrument, date, keys, cache_dir):
             os.remove(path)
     fns = [os.path.basename(f) for f in res.get("laser_fns", []) or []]
     I = list((res.get("laser_value") or {}).get("I", []))
-    return {"key": key, "reference": res.get("reference"), "res": {"laser_fns": fns, "laser_value": {"I": I}},
+    chi = res.get("laser_chisqr")
+    chi = [] if chi is None else [float(x) for x in chi]
+    return {"key": key, "reference": res.get("reference"),
+            "res": {"laser_fns": fns, "laser_value": {"I": I}, "laser_chisqr": chi},
             "I_by_file": dict(zip(fns, map(float, I))) if len(I) == len(fns) else {}}

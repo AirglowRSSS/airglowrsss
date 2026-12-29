@@ -363,6 +363,7 @@ def live_summary(instrument, date, runs):
             row = {"date": date, "tag": tag, "contrast_min": value, "fitted": st.split(" (")[0], "status": st,
                    "dropped_dim": text.count("laser fringes too dim"),
                    "dropped_no_laser_light": text.count("no laser light (contrast"),
+                   "dropped_bad_fit": text.count("laser fit failed (reduced chisqr"),
                    "gate": None if not gate else ("passed" if gate["passed"] else ",".join(gate["reasons"])),
                    "verdict": gate.get("verdict"), "n_laser_gate": gate.get("n_laser")}
             if os.path.exists(npz):

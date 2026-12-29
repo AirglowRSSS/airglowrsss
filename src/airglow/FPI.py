@@ -679,6 +679,24 @@ LAS_CONTRAST_THRESH = 35.  # counts
 # images to their short time span and fail the night with "No usable sky images" (minime12 2022-05-28: 8 of 10
 # laser frames were sky rings).
 LAS_MIN_FRAMES_AFTER_CONTRAST = 10
+# A laser frame whose fit failed (reduced chi^2 above LAS_CHI_FACTOR x the night's median) is ignored: its parameters
+# would enter the time interpolation of the instrument parameters used for the sky images. On good nights the worst
+# frame is at most ~1.5x the median; minime05 2024-08-12 01:21 (stray light, ghost fringes) was 30x (730 vs 24).
+# Needs at least LAS_CHI_MIN_FRAMES frames for the median; fewer than LAS_MIN_FRAMES_AFTER_CONTRAST left after
+# dropping is a bad laser, as for the contrast test.
+LAS_CHI_FACTOR = 5.
+LAS_CHI_MIN_FRAMES = 5
+
+
+def laser_chi_outliers(redchi, factor=None):
+    """Indices of laser fits whose reduced chi^2 is above factor x the median
+    (LAS_CHI_FACTOR); none with fewer than LAS_CHI_MIN_FRAMES fits."""
+    factor = LAS_CHI_FACTOR if factor is None else factor
+    c = np.asarray(redchi, float)
+    if len(c) < LAS_CHI_MIN_FRAMES or not np.isfinite(c).any():
+        return []
+    med = np.nanmedian(c)
+    return [i for i, x in enumerate(c) if not np.isfinite(x) or x > factor * med]
 
 
 def laser_contrast(img):
@@ -1156,7 +1174,27 @@ def ParameterFit(instrument, site, laser_fns, sky_fns, sky_line_tag='X',direc_to
             else:
                 logfile.write(datetime.datetime.now().strftime('%m/%d/%Y %H:%M:%S %p: ') + '%s is invalid and not analyzed.\n' % fname)
 
-        #Remove outliers in laser intensity
+        # Ignore laser frames whose fit failed (chi^2 far above the night's median)
+        bad_fit = laser_chi_outliers(laser_redchi)
+        if bad_fit:
+            med_chi = np.nanmedian(laser_redchi)
+            for i in bad_fit:
+                logfile.write(datetime.datetime.now().strftime('%m/%d/%Y %H:%M:%S %p: ') + \
+                    '%s laser fit failed (reduced chisqr %.1f > %.0f x median %.1f). Ignoring this image...\n'
+                    % (laser_fns[i], laser_redchi[i], LAS_CHI_FACTOR, med_chi))
+            keep = [i for i in range(len(output)) if i not in set(bad_fit)]
+            output = [output[i] for i in keep]
+            laser_times = [laser_times[i] for i in keep]
+            laser_fns = [laser_fns[i] for i in keep]
+            laser_redchi = [laser_redchi[i] for i in keep]
+            laser_fringes = [laser_fringes[i] for i in keep]
+            laser_annuli = [laser_annuli[i] for i in keep]
+            if len(output) < LAS_MIN_FRAMES_AFTER_CONTRAST:
+                logfile.write(datetime.datetime.now().strftime('%m/%d/%Y %H:%M:%S %p: ') + \
+                    '%i laser fits failed; %i left (< %i). <BADLASER>\n'
+                    % (len(bad_fit), len(output), LAS_MIN_FRAMES_AFTER_CONTRAST))
+                raise BadLaserError('%i laser fits failed; %i left (< %i). <BADLASER>'
+                                    % (len(bad_fit), len(output), LAS_MIN_FRAMES_AFTER_CONTRAST))
 
         # Check if any laser images were actually analyzed.
         if len(output)==0:

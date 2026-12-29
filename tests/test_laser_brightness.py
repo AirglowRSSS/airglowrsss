@@ -110,3 +110,10 @@ def test_i_per_contrast_from_survey_frames_with_laser_light():
     nights = {("minime12", "d1"): {"a": 130.0}, ("minime12", "d2"): {"b": 250.0}, ("minime12", "d3"): {"c": 300.0}}
     ratio, n = lb.i_per_contrast(survey, nights)["minime12"]
     assert n == 2 and abs(ratio - 1.275) < 1e-9          # the frame without laser light (contrast 20) is not used
+
+
+def test_night_bad_fits_counts_chi_outliers():
+    out = lb.night_bad_fits({"laser_chisqr": [24.0] * 20 + [730.0]})
+    assert out["n_bad_fit"] == 1 and out["chi_max"] == 730.0
+    assert lb.night_bad_fits({})["n_bad_fit"] is None
+    assert lb.night_bad_fits({"laser_chisqr": np.array([24.0] * 6 + [730.0])})["n_bad_fit"] == 1
