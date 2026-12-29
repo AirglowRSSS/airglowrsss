@@ -269,3 +269,24 @@ def test_wind_panels_ignore_outliers():
 def test_rings_threshold_matches_fpi():
     from airglow import FPI
     assert rr.RING_CONTRAST_MIN == FPI.LAS_CONTRAST_THRESH
+
+
+def test_laser_panels_ignore_a_failed_frame_fit(monkeypatch):
+    import pandas as pd
+    from airglow import FPI
+
+    class Img(np.ndarray):
+        pass
+    img = np.random.default_rng(0).normal(300, 3, (64, 64)).view(Img)
+    img.info = {}
+    monkeypatch.setattr(FPI, "ReadIMG", lambda path: img)
+    r = results()
+    r["laser_value"]["I"] = np.array([300.0, 310.0, -1.1e6, 305.0])
+    files = [os.path.basename(f) for f in r["laser_fns"]]
+    t = pd.DataFrame({"file": files, "path": "x", "time": r["laser_times"], "p999": 600.0, "median": 300.0,
+                      "contrast": 300.0, "rings": True, "cx": 250.0, "cy": 260.0, "exposure": 30, "az": 0, "ze": 0,
+                      "ccd_temp": -60})
+    fig = rr.draw_image(t, 0, "laser", {"new": r})
+    ax = next(a for a in fig.axes if a.get_ylabel().startswith("fringe I"))
+    lo, hi = ax.get_ylim()
+    assert lo > -1000 and any("off scale" in x.get_text() for x in ax.texts)

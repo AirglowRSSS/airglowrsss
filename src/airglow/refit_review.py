@@ -196,6 +196,26 @@ def _robust_lim(values, pad=0.15, lo=1, hi=99, min_span=0.0):
     return a - pad * d, b + pad * d
 
 
+def _mad_lim(values, k=30.0):
+    """Limits that leave out only gross outliers (beyond median +/- k x MAD,
+    scaled to a standard deviation; k = 30 keeps a night's real trends):
+    the range of the values within that, padded. Robust however few values
+    there are (a frame whose fit failed, I = -1e5). None without values."""
+    v = np.concatenate([np.asarray(x, float).ravel() for x in values if x is not None and len(x)]) if values else []
+    v = np.asarray(v, float)
+    v = v[np.isfinite(v)]
+    if not len(v):
+        return None
+    med = float(np.median(v))
+    half = k * 1.4826 * float(np.median(np.abs(v - med)))
+    if half <= 0:
+        half = max(abs(med) * 0.01, 1e-9)
+    inside = v[np.abs(v - med) <= half]
+    lo, hi = min(inside.min(), med - 0.1 * half), max(inside.max(), med + 0.1 * half)
+    pad = 0.15 * (hi - lo)
+    return lo - pad, hi + pad
+
+
 def _bulk_ylim(ax, values, lo=10, hi=90, pad=0.6, min_span=10.0, zero=True):
     """Set ax's y limits to the bulk of values (lo-hi percentiles, padded;
     zero included) so that a few outliers do not flatten the rest. Returns
@@ -707,6 +727,22 @@ def draw_image(table, i, kind, pair=None):
                     pa.plot(t, ser[key], label=f"stored {lab}", **styles[lab])
                 if key == "I" and "B" in ser and np.isfinite(ser["B"]).any():
                     pa.plot(t, ser["B"], **dict(styles[lab], alpha=0.4, marker="x"))
+            # stored fit values: scale to the night's bulk; a frame whose fit failed (e.g. I = -1e5) is a
+            # triangle at the edge, labelled with its value, instead of flattening the panel
+            vals = [ser[key] for ser in stored.values() if key in ser] + \
+                   ([np.asarray(table[key], float)] if key in ("cx", "cy") else [])
+            if key == "I":
+                vals += [ser["B"] for ser in stored.values() if "B" in ser]
+            if vals and key != "p999":
+                lim = _mad_lim(vals)
+                if lim:
+                    pa.set_ylim(*lim)
+                    for lab, ser in stored.items():
+                        if key in ser:
+                            if _edge_marks(pa, t, ser[key], lim, color="C3" if lab == "current" else "0.45"):
+                                bad = ser[key][(ser[key] < lim[0]) | (ser[key] > lim[1])]
+                                pa.text(0.01, 0.95, "off scale: " + ", ".join(f"{v:.3g}" for v in bad[:3]),
+                                        transform=pa.transAxes, fontsize=7, va="top", color="C3")
             if key != "p999" and not any(key in s_ for s_ in stored.values()) and key not in ("cx", "cy"):
                 pa.text(0.5, 0.5, "no stored laser fit", transform=pa.transAxes, ha="center", va="center",
                         fontsize=8, color="0.4")
