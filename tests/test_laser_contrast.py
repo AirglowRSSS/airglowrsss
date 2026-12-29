@@ -28,3 +28,12 @@ def test_parameter_fit_applies_the_contrast_test():
     src = inspect.getsource(FPI.ParameterFit)
     assert "laser_contrast(img)" in src and "contrast < LAS_CONTRAST_THRESH" in src
     assert "no laser light (contrast" in src
+
+
+def test_too_few_frames_left_is_a_bad_laser():
+    """Frames dropped by the contrast test and fewer than the gate's minimum left: BadLaserError (zenith fallback)."""
+    from airglow import calibration_history as ch
+    assert FPI.LAS_MIN_FRAMES_AFTER_CONTRAST == ch.MIN_LASER_IMAGES
+    src = inspect.getsource(FPI.ParameterFit)
+    i = src.index("n_no_laser_light and len(lasers) < LAS_MIN_FRAMES_AFTER_CONTRAST")
+    assert "raise BadLaserError" in src[i:i + 600]

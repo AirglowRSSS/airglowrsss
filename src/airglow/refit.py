@@ -318,6 +318,11 @@ def live_refit_night(source, instrument, date, workdir, contrast_thresholds=(0.0
                             gate = _gate_locally(source, instrument, site, date,
                                                  os.path.join(paths["results"], npz[0]), log)
                 except BadLaserError as err:
+                    # the zenith attempt rewrites the log: keep the laser attempt's (as live processing does)
+                    name = fpi_names.instrsitedate(instrument, site, date, tag)
+                    log_path = os.path.join(paths["results"], name + ".log")
+                    if os.path.exists(log_path):
+                        os.replace(log_path, os.path.join(paths["results"], name + "_laser.log"))
                     if calibration == "unset":
                         calibration = calibration_history.find_calibration(source.client, source.bucket, instrument,
                                                                            site, date, search=search)
@@ -351,8 +356,9 @@ def live_summary(instrument, date, runs):
             res_dir = run["stubs"]["results"]
             name = fpi_names.instrsitedate(instrument, site, date, tag)
             npz = os.path.join(res_dir, name + ".npz")
-            log = os.path.join(res_dir, name + ".log")
-            text = open(log, errors="replace").read() if os.path.exists(log) else ""
+            text = "".join(open(p, errors="replace").read() for p in
+                           (os.path.join(res_dir, name + "_laser.log"), os.path.join(res_dir, name + ".log"))
+                           if os.path.exists(p))
             gate = run["gate"] or {}
             row = {"date": date, "tag": tag, "contrast_min": value, "fitted": st.split(" (")[0], "status": st,
                    "dropped_dim": text.count("laser fringes too dim"),

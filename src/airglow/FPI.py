@@ -673,6 +673,12 @@ ZENITH_TREND_LEAD_S = 6 * 3600.   # lt0 this long before the trend's start (see 
 # every frame without laser light in the 2021-2026 survey (scripts/survey_laser_brightness.py), >= 40 on the dimmest
 # real lasers (minime11 before its Sep 2023 failure, minime05 June 2024). Frames below it are ignored. 0 disables.
 LAS_CONTRAST_THRESH = 35.  # counts
+# When the contrast test drops frames and fewer than this many laser frames are left, the night has no usable laser
+# (BadLaserError: live processing then fits it with a zenith reference and the history calibration). The calibration
+# gate needs as many (calibration_history.MIN_LASER_IMAGES). Without this, a few frames left could restrict the sky
+# images to their short time span and fail the night with "No usable sky images" (minime12 2022-05-28: 8 of 10
+# laser frames were sky rings).
+LAS_MIN_FRAMES_AFTER_CONTRAST = 10
 
 
 def laser_contrast(img):
@@ -862,6 +868,7 @@ def ParameterFit(instrument, site, laser_fns, sky_fns, sky_line_tag='X',direc_to
     laser_fringes = []
     laser_annuli = []
     lt0 = local.localize(datetime.datetime(1989,4,18)) # arbitrary default
+    n_no_laser_light = 0
     if uselaser: # analyze the laser images for the center
         for fname in lasers:
             # Read in the laser image and estimate the center location
@@ -877,6 +884,7 @@ def ParameterFit(instrument, site, laser_fns, sky_fns, sky_line_tag='X',direc_to
                 fnames_to_remove.append(fname)
 
             elif contrast < LAS_CONTRAST_THRESH:
+                n_no_laser_light += 1
                 logfile.write(datetime.datetime.now().strftime('%m/%d/%Y %H:%M:%S %p: ') + \
                                 '%s no laser light (contrast %.1f < %.1f counts; rings, if any, are sky emission). '
                                 'Ignoring this image...\n' % (fname, contrast, LAS_CONTRAST_THRESH))
@@ -905,6 +913,13 @@ def ParameterFit(instrument, site, laser_fns, sky_fns, sky_line_tag='X',direc_to
 
         for fname in fnames_to_remove:
             lasers.remove(fname)
+
+        if n_no_laser_light and len(lasers) < LAS_MIN_FRAMES_AFTER_CONTRAST:
+            logfile.write(datetime.datetime.now().strftime('%m/%d/%Y %H:%M:%S %p: ') + \
+                    '%i laser images without laser light; %i left (< %i). <BADLASER>\n'
+                    % (n_no_laser_light, len(lasers), LAS_MIN_FRAMES_AFTER_CONTRAST))
+            raise BadLaserError('%i laser images without laser light; %i left (< %i). <BADLASER>'
+                                % (n_no_laser_light, len(lasers), LAS_MIN_FRAMES_AFTER_CONTRAST))
 
         dt_laser = np.array(dt_laser)
 
