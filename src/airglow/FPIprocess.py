@@ -411,6 +411,20 @@ def _no_laser_calibration(instrument, calibration, sky_fns, logfile, warning_log
     return instrument, info
 
 
+# Red-line (630.0 nm) temperatures outside this range (K) are not thermospheric: a failed fit (e.g. minime12
+# 2022-05-28, fitted on sky rings instead of laser light: median 27 K). Such samples are T2 whatever else says.
+# Thermospheric temperatures run ~600-1800 K. Not applied to the green line.
+T_PLAUSIBLE_RED = (400., 2500.)
+
+
+def implausible_temperature(T, sky_line_tag):
+    """True when a red-line temperature lies outside T_PLAUSIBLE_RED (or is
+    not finite); always False for other lines."""
+    if fpi_names.line_of(sky_line_tag) != 'red':
+        return False
+    return not (np.isfinite(T) and T_PLAUSIBLE_RED[0] <= T <= T_PLAUSIBLE_RED[1])
+
+
 def _calibration_t_flag(FPI_Results, reference):
     """(T flag, log note) from the calibration provenance. Nights processed
     before P10 have none: a zenith-reference night then used default_params.
@@ -1019,6 +1033,9 @@ def process_instr(instr_name ,year, doy,
             t_flag = 2
             w_flag = 2
             logfile.write('[sigma_T large: W2T2] ')
+        if implausible_temperature(FPI_Results['T'][ii], sky_line_tag):
+            t_flag = 2
+            logfile.write('[T %.0f K outside %.0f-%.0f: T2] ' % (FPI_Results['T'][ii], *T_PLAUSIBLE_RED))
         if FPI_Results.get('doppler_zero_status') == 'failed':
             # No Doppler reference could be established, so the winds are NaN.
             # Temperatures do not depend on it, so the T flag is left alone.

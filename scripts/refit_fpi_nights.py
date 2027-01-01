@@ -24,6 +24,8 @@ Examples:
   python scripts/refit_fpi_nights.py -i minime12 --start 20250801 --end 20250831 --local ~/airglow-test/refit
   python scripts/refit_fpi_nights.py -i minime12 --dates 20250805,20250806 --write
   python scripts/refit_fpi_nights.py -i minime10 --overrides          # nights given a calibration by hand
+  python scripts/refit_fpi_nights.py -i minime12 --start 20210101 --end 20261214 --also 20220528 \
+      --skip-unready --write       # plus a night to refit; nights not ready (no site, no offset) left as they are
 
 Nights whose laser nights before and after the outage disagree
 (calibration_history.bracket_action): 'review' (a short stretch) is written
@@ -95,6 +97,12 @@ def main():
     p.add_argument("--dates", help="Comma-separated YYYYMMDD; skips the night search")
     p.add_argument("--overrides", action="store_true",
                    help="The nights in the instrument's fpiinfo._calibration_overrides ranges")
+    p.add_argument("--also", metavar="DATES",
+                   help="Comma-separated YYYYMMDD to refit as well as the nights found with --start/--end "
+                        "(e.g. a flagged night fitted on sky rings instead of laser light)")
+    p.add_argument("--skip-unready", action="store_true",
+                   help="Leave out nights with no site or no measured sky-centre offset (listed, not fitted) "
+                        "instead of refusing --write")
     p.add_argument("--which", default="no-laser,suspect", help="no-laser, suspect or both (default)")
     p.add_argument("--search", default="nearest", choices=["nearest", "backward"],
                    help="Calibration history search (default nearest: the backlog may use later nights)")
@@ -113,6 +121,8 @@ def main():
         p.error("give --start and --end, --dates, or --overrides")
     if (args.start or args.end) and not (args.start and args.end):
         p.error("give both --start and --end")
+    if args.also and not args.start:
+        p.error("--also adds nights to --start/--end; with --dates, list them there")
 
     source = make_source(args.env, args.workers)                  # read-only: listing and planning
     if args.dates:
@@ -129,6 +139,16 @@ def main():
             return 0
         nights = [n for a, b in ranges
                   for n in refit.candidate_nights(source, args.instrument, a, b, which, log=logger.info)]
+        found = {n["date"] for n in nights}
+        extra = sorted(d.strip() for d in (args.also or "").split(",") if d.strip() and d.strip() not in found)
+        nights = sorted(nights + [{"date": d, "site": refit.fpiinfo.get_site_of(args.instrument, refit._d(d)),
+                                   "reason": "given", "detail": "--also"} for d in extra],
+                        key=lambda n: n["date"])
+    unready = [n for n in nights if not n["site"]]
+    if args.skip_unready and unready:
+        logger.info(f"--skip-unready: {len(unready)} night(s) without a site in fpiinfo left out: "
+                    f"{', '.join(n['date'] for n in unready)}")
+        nights = [n for n in nights if n["site"]]
     refit.plan(source, args.instrument, nights, search=args.search, cloud_method=args.cloud_baseline)
 
     rows = []
@@ -158,6 +178,11 @@ def main():
         return 0
 
     missing = [n["date"] for n in nights if n["offset_missing"]]
+    if missing and args.skip_unready:
+        logger.info(f"--skip-unready: {len(missing)} night(s) without a measured sky-centre offset left out "
+                    f"(not fitted): {', '.join(missing)}")
+        nights = [n for n in nights if not n["offset_missing"]]
+        missing = []
     if args.write and missing:
         logger.error(f"No sky-centre offset measured (fpiinfo._sky_center_offsets) for {len(missing)} night(s) "
                      f"({missing[0]} to {missing[-1]}): their centres would be uncorrected. Measure the offsets "

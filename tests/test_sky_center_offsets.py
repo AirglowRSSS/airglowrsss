@@ -231,3 +231,65 @@ def test_compare_written_nights_skips_nights_without_backup(tmp_path):
             return path
     rows = cw.compare(Src(), "minime12", "20250801", "20250831", "1", str(tmp_path))
     assert [r["date"] for r in rows] == ["20250801"] and rows[0]["dT median"] == 0.0
+
+
+def _night(date, site="blo", missing=()):
+    return {"date": date, "site": site, "offset_missing": list(missing), "calibration": None, "t_flag": 2,
+            "cloud": (None, None, None), "reason": "no-laser", "detail": ""}
+
+
+def _run_script(monkeypatch, argv, found, plan=None):
+    import sys
+    sys.path.insert(0, "scripts")
+    import refit_fpi_nights as rf
+    fitted = []
+    monkeypatch.setattr(refit, "source_from_env", lambda env, **k: object())
+    monkeypatch.setattr(refit, "candidate_nights", lambda src, instr, a, b, which, log=print: [dict(n) for n in found])
+    def fake_plan(src, instr, nights, **k):
+        for n in nights:
+            n.update({k_: v for k_, v in _night(n["date"], n["site"]).items() if k_ not in n})
+            if plan:
+                plan(n)
+        return nights
+    monkeypatch.setattr(refit, "plan", fake_plan)
+    monkeypatch.setattr(rf, "_job", lambda args: fitted.append(args[2]) or {"date": args[2], "tags": {"XR": "ok"}})
+    class Pool:
+        def __init__(self, n): pass
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+        def submit(self, f, a):
+            import concurrent.futures as cf
+            fut = cf.Future(); fut.set_result(f(a)); return fut
+    monkeypatch.setattr(rf, "ProcessPoolExecutor", Pool)
+    monkeypatch.setattr(sys, "argv", ["refit_fpi_nights.py"] + argv)
+    return rf.main(), fitted
+
+
+def test_refit_script_also_adds_nights(monkeypatch, tmp_path):
+    rc, fitted = _run_script(monkeypatch, ["-i", "minime12", "--start", "20220501", "--end", "20220531",
+                                           "--also", "20220528,20220510", "--local", str(tmp_path)],
+                             [_night("20220510"), _night("20220520")])
+    assert rc == 0 and fitted == ["20220510", "20220520", "20220528"]      # 20220510 found already: once
+
+
+def test_refit_script_skip_unready(monkeypatch, tmp_path):
+    found = [_night("20210105", site=None), _night("20210110"), _night("20210120")]
+    def plan(n):
+        n["offset_missing"] = ["red"] if n["date"] == "20210110" else []
+    argv = ["-i", "minime10", "--start", "20210101", "--end", "20210131", "--local", str(tmp_path)]
+    rc, fitted = _run_script(monkeypatch, argv + ["--skip-unready"], found, plan)
+    assert rc == 0 and fitted == ["20210120"]
+    rc, fitted = _run_script(monkeypatch, ["-i", "minime10", "--start", "20210101", "--end", "20210131", "--write"],
+                             [n for n in found if n["site"]], plan)
+    assert rc == 1 and fitted == []                                        # without it, --write refuses
+
+
+def test_implausible_red_temperature_is_t2():
+    import inspect
+    from airglow import FPIprocess as fp
+    assert fp.implausible_temperature(27.0, "XR") and fp.implausible_temperature(3000.0, "X")
+    assert fp.implausible_temperature(float("nan"), "XR")
+    assert not fp.implausible_temperature(950.0, "XR") and not fp.implausible_temperature(27.0, "XG")
+    src = inspect.getsource(fp.process_instr)
+    i = src.index("implausible_temperature(FPI_Results['T'][ii], sky_line_tag)")
+    assert "t_flag = 2" in src[i:i + 200]
