@@ -284,6 +284,18 @@ def test_refit_script_skip_unready(monkeypatch, tmp_path):
     assert rc == 1 and fitted == []                                        # without it, --write refuses
 
 
+def test_refit_script_skip_unready_reported_in_list_only(monkeypatch, caplog):
+    import logging
+    found = [_night("20210110"), _night("20210120")]
+    def plan(n):
+        n["offset_missing"] = ["red"] if n["date"] == "20210110" else []
+    with caplog.at_level(logging.INFO):
+        rc, fitted = _run_script(monkeypatch, ["-i", "minime10", "--start", "20210101", "--end", "20210131",
+                                               "--skip-unready"], found, plan)
+    assert rc == 0 and fitted == []
+    assert "sky-centre offset left out: 20210110" in caplog.text and "1 nights for minime10" in caplog.text
+
+
 def test_implausible_red_temperature_is_t2():
     import inspect
     from airglow import FPIprocess as fp

@@ -150,6 +150,11 @@ def main():
                     f"{', '.join(n['date'] for n in unready)}")
         nights = [n for n in nights if n["site"]]
     refit.plan(source, args.instrument, nights, search=args.search, cloud_method=args.cloud_baseline)
+    no_offset = [n["date"] for n in nights if n["offset_missing"]]
+    if args.skip_unready and no_offset:
+        logger.info(f"--skip-unready: {len(no_offset)} night(s) without a measured sky-centre offset left out: "
+                    f"{', '.join(no_offset)}")
+        nights = [n for n in nights if not n["offset_missing"]]
 
     rows = []
     for n in nights:
@@ -178,11 +183,6 @@ def main():
         return 0
 
     missing = [n["date"] for n in nights if n["offset_missing"]]
-    if missing and args.skip_unready:
-        logger.info(f"--skip-unready: {len(missing)} night(s) without a measured sky-centre offset left out "
-                    f"(not fitted): {', '.join(missing)}")
-        nights = [n for n in nights if not n["offset_missing"]]
-        missing = []
     if args.write and missing:
         logger.error(f"No sky-centre offset measured (fpiinfo._sky_center_offsets) for {len(missing)} night(s) "
                      f"({missing[0]} to {missing[-1]}): their centres would be uncorrected. Measure the offsets "
